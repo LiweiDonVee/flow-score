@@ -36,4 +36,12 @@ revise 和 write 的候选含改动范围、硬约束结果、软偏好以及相
 
 词典能力可本地使用。需要 Qwen 时配置与 [Mumble Rhyme 模型说明](https://github.com/LiweiDonVee/mumble-rhyme/blob/addeb95e87b46f66241524b62b648169cfcffe1e/docs/installation.md) 相符的可选依赖和缓存。独立安装的 Mumble Rhyme 可以通过 FLOW_SCORE_MUMBLE_EXECUTABLE 提供。模型选择可在请求里指定 model 和 quantization。model-download 的 cache_only 选项可以显式使用已有快照。
 
-仓库提供源代码、测试与本地验证脚本。[第三方来源与许可声明](THIRD_PARTY_NOTICES.md)
+仓库提供源代码、测试与本地验证脚本。
+
+## 开源许可
+
+Copyright (C) 2026 Flow Score contributors.
+
+Flow Score 贡献者将本仓库中的自有软件按 GNU 通用公共许可证第 3 版或任何后续版本（GPL-3.0-or-later）授权。这项授权也适用于 v0.1.3（df2106e47aa9fbc78a73afd35a476340841ccb01）中的 Flow Score 自有软件。[许可证全文](LICENSE)
+
+Mumble Rhyme、Freestyle Prosody Extractor 及其改编的 librosa 代码适用各自的上游条款。[第三方声明与再分发条款](THIRD_PARTY_NOTICES.md)
