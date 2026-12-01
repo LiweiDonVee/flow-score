@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "freestyle-prosody-extractor"
+version = "0.1.1"
+description = "Local-first WAV to structured freestyle prosody reference"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+authors = [{ name = "Freestyle Prosody Extractor contributors" }]
+dependencies = [
+  "numpy>=1.24",
+  "scipy>=1.10",
+  "jsonschema>=4.17",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.4"]
+vocal = ["librosa>=0.10"]
+
+[project.scripts]
+freestyle-prosody = "freestyle_prosody.cli:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+freestyle_prosody = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

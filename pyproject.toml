@@ -1,0 +1,32 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "flow-score"
+version = "0.1.2"
+description = "Composable local rap writing, timing, analysis and preview tools"
+requires-python = ">=3.10"
+dependencies = [
+  "freestyle-prosody-extractor==0.1.1",
+  "mumble-rhyme==0.3.2",
+  "mcp==1.27.1",
+  "pydantic>=2.11,<3",
+  "numpy>=1.24",
+  "scipy>=1.10",
+  "soundfile>=0.12",
+]
+
+[project.optional-dependencies]
+pitch = ["librosa>=0.10"]
+test = ["pytest>=8,<10", "jsonschema>=4.17"]
+
+[project.scripts]
+flow-score = "flow_score.cli:main"
+flow-score-mcp = "flow_score.server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/flow_score"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

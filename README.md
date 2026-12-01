@@ -1,0 +1,39 @@
+# Flow Score
+
+Flow Score 是面向 Agent 的本地说唱创作工具集。歌词、旋律、Flow 与录音观测可以各自编辑，按需在一个 Score 里对齐。CLI 与 MCP stdio 共用同一套核心和 JSON 请求。
+
+## 安装
+
+使用 Python 3.10 或更新版本和 Git。从仓库根目录激活虚拟环境后执行：
+
+    python -m pip install "mumble-rhyme @ git+https://github.com/LiweiDonVee/mumble-rhyme.git@addeb95e87b46f66241524b62b648169cfcffe1e" ./third_party/freestyle-prosody-extractor ".[pitch]"
+
+    flow-score capabilities
+    flow-score new --input examples/start.json
+    flow-score schema
+
+每条 CLI 命令接受 UTF-8 JSON 文件或标准输入。MCP 的操作名带 flow_score_ 前缀，连字符换成下划线，请求对象放在 request 下。[MCP 配置示例](examples/mcp.windows.json)
+
+两条启动命令和 MCP 配置使用安装环境里的 flow-score 与 flow-score-mcp。MCP 客户端未继承该环境时，将 command 改成可执行文件的绝对路径。
+
+## 操作
+
+| 能力 | 接口 |
+|---|---|
+| 建立、检查、对齐和分支编辑 Score | new、validate、set-clock、align、check、compare、revise |
+| 从本地 WAV 提取，再选择观测作为目标 | analyze、grid、seed-flow、seed-melody |
+| 取回上游 WAV 分析原文 | analyze-prosody、prosody-config、export-prosody |
+| 查音、找韵、排序、生成和真实 token 路径搜索 | compare-rhyme、find-rhymes、rank-candidates、suggest-lyrics、search-lyrics、write |
+| 查看或配置固定修订模型 | model-status、model-download |
+| 输出与 beat 同起点的干声和声学模型输入 | render、diffsinger-input |
+| 对照人工标注检查观测 | evaluate |
+
+Score 分别保存源录音时钟、声学峰、拍格解释和演唱目标。grid 的 offset_ms 为负表示抢拍，为正表示拖拍。analyze 保存完整的原生提取器 JSON，包含乐句边界、逐候选拍格和分析状态。录音时钟不齐全时，上游解析的占位拍格带有明确标记。
+
+revise 和 write 的候选含改动范围、硬约束结果、软偏好以及相对基线的差异。选择保留的 Score 即可继续编辑。渲染输出从伴奏 sample 0 对齐，附时长和音高的测量回执。formant 提供本地示意音色，其他后端可以注册。
+
+## 模型与代码来源
+
+词典能力可本地使用。需要 Qwen 时配置与 [Mumble Rhyme 模型说明](https://github.com/LiweiDonVee/mumble-rhyme/blob/addeb95e87b46f66241524b62b648169cfcffe1e/docs/installation.md) 相符的可选依赖和缓存。独立安装的 Mumble Rhyme 可以通过 FLOW_SCORE_MUMBLE_EXECUTABLE 提供。模型选择可在请求里指定 model 和 quantization。model-download 的 cache_only 选项可以显式使用已有快照。
+
+仓库提供源代码、测试与本地验证脚本。[第三方来源与许可声明](THIRD_PARTY_NOTICES.md)

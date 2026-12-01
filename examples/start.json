@@ -1,0 +1,16 @@
+{
+  "id": "first-idea",
+  "clock": {
+    "bpm": 120,
+    "downbeat_sec": 0,
+    "duration_sec": 2
+  },
+  "lyrics": [
+    {"id": "line", "text": "City light"}
+  ],
+  "flow": [
+    {"id": "first", "start_sec": 0.24, "duration_sec": 0.17, "accent": "strong"},
+    {"id": "second", "start_sec": 0.51, "duration_sec": 0.16, "accent": "weak"},
+    {"id": "third", "start_sec": 0.79, "duration_sec": 0.38, "vowel_fraction": 0.78}
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "flow-score": {
+      "command": "flow-score-mcp",
+      "args": [],
+      "env": {
+        "HF_HUB_OFFLINE": "1"
+      }
+    }
+  }
+}

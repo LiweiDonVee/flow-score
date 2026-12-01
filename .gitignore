@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+*.egg-info/
+/dist/
+/outputs/
+/private/
+.env
+*.wav
+*.flac
+*.mp3
+*.flp
+*.safetensors
+*.gguf
