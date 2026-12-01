@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
+from itertools import pairwise
 import json
 from math import isfinite
 from pathlib import Path
@@ -211,6 +213,10 @@ def seed_flow(
     from .score import Alignment
 
     flow, melody, ties = list(score.flow), list(score.melody), list(score.alignments)
+    pitch = take.pitch or []
+    times = [frame.time_sec for frame in pitch] if include_melody and len(ids) > 1 else None
+    if times is not None and any(first > second for first, second in pairwise(times)):
+        times = None  # Imported takes can contain frames in their original, unsorted order.
     seeded = []
     for event_id in ids:
         event = known[event_id]
@@ -220,8 +226,11 @@ def seed_flow(
         flow.append(slot)
         seeded.append(slot.id)
         if include_melody and duration:
-            frames = [frame for frame in take.pitch or []
-                      if event.peak_sec <= frame.time_sec < event.peak_sec + duration]
+            stop = event.peak_sec + duration
+            if times is None:
+                frames = [frame for frame in pitch if event.peak_sec <= frame.time_sec < stop]
+            else:
+                frames = pitch[bisect_left(times, event.peak_sec):bisect_left(times, stop)]
             runs: list[list[ObservedPitch]] = []
             run: list[ObservedPitch] = []
             for frame in frames:

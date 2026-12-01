@@ -1,0 +1,40 @@
+{
+  "operation": "seed-flow(include_melody=true)",
+  "route": "warm MCP stdio round trip, one discarded warm-up per version, alternating order",
+  "before_wheel": "flow_score-0.1.2-py3-none-any.whl",
+  "after_wheel": "flow_score-0.1.3-py3-none-any.whl",
+  "versions": {
+    "before": "0.1.2",
+    "after": "0.1.3"
+  },
+  "fixture_audio_sha256": "4b144cdbbcdb318f19c0aa5ac1e2675dbe8d6cb8941286d251959f25e4c96998",
+  "observed_events": 103,
+  "observed_pitch_frames": 4725,
+  "created_melody_events": 105,
+  "request_sha256": "a4076156e90d62cc2a024747b515cd5aaf012e2cd5a492b4163051df7825c743",
+  "identical_result_sha256": "458cd6df42ea756e6b7f8190152c80bcae983ddb563a1eaca404c1f52dcbcb97",
+  "exact_equal_on_cli_and_every_mcp_call": true,
+  "before_median_ms": 98.66669995244592,
+  "after_median_ms": 87.30499999364838,
+  "speedup": 1.1301380214148575,
+  "samples_ms": {
+    "before": [
+      98.303799983114,
+      98.66669995244592,
+      98.41990005224943,
+      99.58769998047501,
+      134.48429998243228,
+      102.66670002602041,
+      97.89569996064529
+    ],
+    "after": [
+      89.01090000290424,
+      86.99540002271533,
+      87.30499999364838,
+      99.89539999514818,
+      119.8364999727346,
+      84.99360003042966,
+      86.90860000206158
+    ]
+  }
+}
