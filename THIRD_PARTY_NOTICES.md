@@ -8,6 +8,14 @@ Flow Score imports Mumble Rhyme's model, phonetics, profile and lyric service in
 
 The repository includes the extractor runtime under third_party. Copies or substantial portions must carry its original copyright notice and MIT license. Its voicing implementation adapts librosa code under the ISC license, whose copyright and permission notices must accompany copies of that code. The extractor source and its Python package carry both notices. [Extractor MIT license](https://github.com/LiweiDonVee/flow-score/blob/df2106e47aa9fbc78a73afd35a476340841ccb01/third_party/freestyle-prosody-extractor/LICENSE) · [librosa ISC notice](https://github.com/LiweiDonVee/flow-score/blob/df2106e47aa9fbc78a73afd35a476340841ccb01/third_party/freestyle-prosody-extractor/THIRD_PARTY_NOTICES.md)
 
+## SoulX-Singer
+
+Optional score singing invokes the separately installed upstream model via a local worker. Source and model weights retain the upstream Apache-2.0 terms. The pinned runtime and its upstream English reference examples are acquired separately. [Source and license](https://github.com/Soul-AILab/SoulX-Singer/tree/81aeb3ae772c70093c3de74dc23c92d983801ae4) · [Model card](https://huggingface.co/Soul-AILab/SoulX-Singer)
+
+## DSH preset
+
+See the bundle's [third-party notices](integrations/dsh-flow-score-preset/THIRD_PARTY_NOTICES.md) for the protected workspace and FL Studio skill derived from the MIT-declared reference preset.
+
 ## Redistributing Flow Score
 
 When distributing GPL-covered source, keep applicable copyright, license and warranty notices and give recipients a copy of the GPL. Modified versions must prominently state that they were changed, give a relevant date and identify the GPL terms. Distribute a covered combined work as a whole under GPL terms, preserving the third-party notices above. [GPLv3 sections 4–5](https://www.gnu.org/licenses/gpl-3.0.en.html#section4)

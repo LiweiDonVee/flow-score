@@ -35,7 +35,7 @@ def main(argv: list[str] | None = None) -> int:
             source = (Path(args.input).read_text(encoding="utf-8-sig")
                       if args.input and args.input != "-" else sys.stdin.buffer.read().decode("utf-8-sig"))
             request = json.loads(source if source.strip() or not model_command_defaults else "{}")
-        if (args.output and args.command in {"render", "export-prosody", "analyze-prosody"} and isinstance(request, dict) and
+        if (args.output and args.command in {"render", "singing-render", "export-prosody", "analyze-prosody"} and isinstance(request, dict) and
                 isinstance(request.get("output_path"), str) and
                 Path(args.output).resolve() == Path(request["output_path"]).resolve()):
             raise ValueError("Response --output and artifact output_path must be different files")

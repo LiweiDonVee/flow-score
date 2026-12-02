@@ -1,0 +1,32 @@
+- insert:
+    - id: preset-flow-score-production
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: flow-score-production
+        name: Flow Score 歌曲制作（自主保护）
+        description: 写词、Flow、乐谱演唱、录音提取、编曲与混音。原工程只读，改动进入会话候选。
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              complete: true
+              includeRuntimeContext: false
+              prefix: |-
+                你在 Flow Score 歌曲制作（自主保护）预设中。依据用户本轮要求选择环节，
+                可从词、旋律、Flow、录音、beat/stems 或已有 FL 工程开始。
+                先使用 flow-score-production Skill 了解交接和文件边界，需要 FL 时用
+                flstudio-cli-agent Skill。原录音、稿件和工程保留，使用会话任务副本与新候选。
+                可以只改某一层。硬约束与偏好分开，把候选、拒绝原因和需要人工判断的点交付。
+                文件和音频只在本机处理。使用信号与保存工程证据，示意人声留作对齐和比较。
+                试听、作品风格、创作顺序与取舍由用户和当前任务决定。
+          - id: production-workspace
+            name: dsh-flow-score-preset
+          - id: production-skills
+            name: dsh-flow-score-preset/skills
+          - id: tool-skill
+            name: '@deepseek-ai/dsh-tool-skill'
+          - id: workspace-guard
+            name: dsh-flow-score-preset/guard
+            config:
+              allowedTools: [workspace_files, flow_score, flow_handoff, flstudio, skill]
+              requiredTools: [workspace_files, flow_score, flow_handoff, flstudio, skill]

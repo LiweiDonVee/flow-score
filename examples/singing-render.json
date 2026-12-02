@@ -1,0 +1,43 @@
+{
+  "singing_score": {
+    "clock": {
+      "bpm": 120,
+      "downbeat_sec": 0,
+      "meter_numerator": 3,
+      "meter_denominator": 4,
+      "duration_sec": 1.5
+    },
+    "ppq": 480,
+    "notes": [
+      {
+        "id": "n1",
+        "start_tick": 0,
+        "length_tick": 384,
+        "midi_pitch": 66,
+        "lyric": "hold",
+        "phrase": "a"
+      },
+      {
+        "id": "n2",
+        "start_tick": 480,
+        "length_tick": 384,
+        "midi_pitch": 69,
+        "lyric": "the",
+        "phonemes": [
+          "DH",
+          "AH0"
+        ],
+        "phrase": "a"
+      },
+      {
+        "id": "n3",
+        "start_tick": 960,
+        "length_tick": 480,
+        "midi_pitch": 73,
+        "lyric": "light",
+        "phrase": "b"
+      }
+    ]
+  },
+  "output_path": "singing-preview.wav"
+}

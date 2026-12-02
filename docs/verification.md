@@ -18,3 +18,13 @@
 
     python scripts/verify_release.py smoke --help
     python scripts/verify_release.py benchmark --help
+
+## SoulX-Singer integration (2026-12-02)
+
+Flow Score 0.1.4 and the packaged DSH preset 0.1.3 were exercised on Windows with the pinned SoulX-Singer code and checkpoint, CUDA PyTorch 2.8.0 and an RTX 5080. The fixture is the original three-note, 3/4 example in `examples/singing-render.json`.
+
+- Packaged CLI and MCP stdio accepted the same score, reference and render settings. With the same synthetic 48 kHz beat, both wrote identical mono PCM24 WAV hashes, 72,000 frames, sample zero aligned to the beat.
+- A fresh isolated DSH 0.2.2-rc.1 session selected the installed preset, compiled a short melody into a saved singing score, rendered it through the real `flow_score` tool, and mapped the resulting 1.5-second WAV to the expected FL Playlist tick. The tool refused read-only, outside-workspace and duplicate-output writes.
+- The automated suite also checks compilation against irrelevant changes to Flow timing and rejects ambiguous lyric links and curved pitches. Dry-WAV pitch estimates are signal measurements. Listening review is independent.
+
+[Install the renderer and see request formats](soulx-singer.md)

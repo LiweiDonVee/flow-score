@@ -21,6 +21,7 @@ from .lyrics import (
     validate_lyric_anchors,
 )
 from .revision import Alternative, Edit, LyricSpan, Policy, assess, compare_scores, revise, write
+from .singing import SingingPlanRequest, SingingRenderRequest, plan_singing, render_singing, singing_capabilities
 from .score import (
     Alignment, Clock, Data, FlowSlot, Id, Index, LyricLine, MelodyEvent, Score, Seconds,
     audio_asset, canonical_hash, next_score,
@@ -286,6 +287,7 @@ def capabilities() -> dict:
     return {"version": __version__, "score_schema_version": "1.0", "dependencies": dependencies,
             "operations": list(OPERATIONS), "preview_entry_point_group": "flow_score.preview",
             "default_preview_backend": "formant", "dictionary_language": "English with ARPAbet overrides",
+            "singing": singing_capabilities(),
             "local_model": {"model_size": model, "quantization": quantization,
                             "rhyme_conditioned_route": "configured_mumble_cli" if executable else "in_process",
                             "configured_executable_exists": Path(executable).is_file() if executable else None},
@@ -333,6 +335,8 @@ OPERATIONS = {
     "model-status": Operation(ModelOptions, model_status, "Read the selected Mumble Rhyme runtime and pinned model status."),
     "model-download": Operation(ModelDownloadRequest, model_download, "Resolve or download the pinned snapshot, optionally using cached files only."),
     "render": Operation(RenderRequest, render_wav, "Write and measure a beat-aligned dry preview WAV."),
+    "singing-plan": Operation(SingingPlanRequest, plan_singing, "Compile selected aligned melody events into a monophonic MIDI note score."),
+    "singing-render": Operation(SingingRenderRequest, render_singing, "Sing an English MIDI note score with local SoulX-Singer and write a sample-zero dry WAV."),
     "diffsinger-input": Operation(DiffSingerRequest, export_diffsinger, "Compile acoustic .ds segment data for DiffSinger."),
     "evaluate": Operation(EvaluateRequest, evaluate, "Measure observation timing against independent reference annotations."),
 }

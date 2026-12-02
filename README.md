@@ -26,11 +26,17 @@ Flow Score 是面向 Agent 的本地说唱创作工具集。歌词、旋律、Fl
 | 查音、找韵、排序、生成和真实 token 路径搜索 | compare-rhyme、find-rhymes、rank-candidates、suggest-lyrics、search-lyrics、write |
 | 查看或配置固定修订模型 | model-status、model-download |
 | 输出与 beat 同起点的干声和声学模型输入 | render、diffsinger-input |
+| 编译标准乐谱、用本地 SoulX-Singer 演唱 | singing-plan、singing-render |
 | 对照人工标注检查观测 | evaluate |
 
 Score 分别保存源录音时钟、声学峰、拍格解释和演唱目标。grid 的 offset_ms 为负表示抢拍，为正表示拖拍。analyze 保存完整的原生提取器 JSON，包含乐句边界、逐候选拍格和分析状态。录音时钟不齐全时，上游解析的占位拍格带有明确标记。
 
 revise 和 write 的候选含改动范围、硬约束结果、软偏好以及相对基线的差异。选择保留的 Score 即可继续编辑。渲染输出从伴奏 sample 0 对齐，附时长和音高的测量回执。formant 提供本地示意音色，其他后端可以注册。
+
+
+## 标准乐谱演唱
+
+`singing-plan` 将选中的歌词对齐旋律编成整数 tick 和 MIDI 音高的唱谱。`singing-render` 也接受独立乐谱，由本机 SoulX-Singer 输出干声。参考音色和连唱设置可独立选择，回执分别列出谱面控制、模型实际接收的帧，以及 WAV 的实测音高。[CLI/MCP 样例与本机配置](docs/soulx-singer.md) · [DSH 自主保护预设](integrations/dsh-flow-score-preset/README.md)
 
 ## 模型与代码来源
 
