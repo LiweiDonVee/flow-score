@@ -15,8 +15,9 @@ from . import __version__
 from .analysis import (
     Reference, analyze_prosody, analyze_recording, evaluate, export_prosody, grid_projection, prosody_config, seed_flow,
 )
+from .basalt import basalt_capabilities
 from .lyrics import (
-    DictionaryOptions, ModelSize, Quantization, analysis_for, bind_line, compare_rhyme, find_rhymes,
+    DictionaryOptions, ModelSize, Quantization, ScoringBackend, analysis_for, bind_line, compare_rhyme, find_rhymes,
     model_download, model_selection, model_status, rank_candidates, search_lyrics, seed_melody, suggest_lyrics,
     validate_lyric_anchors,
 )
@@ -180,6 +181,7 @@ class RankCandidatesRequest(RhymeContextRequest):
     candidates: list[str] = Field(min_length=1, max_length=32)
     use_model: bool = True
     model_scores: list[float] | None = None
+    scoring_backend: ScoringBackend = "mumble-rhyme"
 
 
 class SuggestLyricsRequest(RhymeContextRequest):
@@ -288,6 +290,7 @@ def capabilities() -> dict:
             "operations": list(OPERATIONS), "preview_entry_point_group": "flow_score.preview",
             "default_preview_backend": "formant", "dictionary_language": "English with ARPAbet overrides",
             "singing": singing_capabilities(),
+            "basalt_scoring": basalt_capabilities(),
             "local_model": {"model_size": model, "quantization": quantization,
                             "rhyme_conditioned_route": "configured_mumble_cli" if executable else "in_process",
                             "configured_executable_exists": Path(executable).is_file() if executable else None},
@@ -330,7 +333,7 @@ OPERATIONS = {
     "compare-rhyme": Operation(CompareRhymeRequest, compare_rhyme, "Explain rhyme directly between two words or phrases."),
     "find-rhymes": Operation(FindRhymesRequest, find_rhymes, "Search CMUdict with rhyme, frequency, and grouping controls."),
     "search-lyrics": Operation(SearchLyricsRequest, search_lyrics, "Search real token paths with separate raw language and rhyme scores."),
-    "rank-candidates": Operation(RankCandidatesRequest, rank_candidates, "Rank standalone text candidates with native rhyme and optional model scores."),
+    "rank-candidates": Operation(RankCandidatesRequest, rank_candidates, "Rank text candidates with native rhyme and optional supplied, Qwen or Basalt scores."),
     "suggest-lyrics": Operation(SuggestLyricsRequest, suggest_lyrics, "Generate and rank standalone lyric suggestions with their native proposal record."),
     "model-status": Operation(ModelOptions, model_status, "Read the selected Mumble Rhyme runtime and pinned model status."),
     "model-download": Operation(ModelDownloadRequest, model_download, "Resolve or download the pinned snapshot, optionally using cached files only."),

@@ -42,6 +42,8 @@ revise 和 write 的候选含改动范围、硬约束结果、软偏好以及相
 
 词典能力可本地使用。需要 Qwen 时配置与 [Mumble Rhyme 模型说明](https://github.com/LiweiDonVee/mumble-rhyme/blob/addeb95e87b46f66241524b62b648169cfcffe1e/docs/installation.md) 相符的可选依赖和缓存。独立安装的 Mumble Rhyme 可以通过 FLOW_SCORE_MUMBLE_EXECUTABLE 提供。模型选择可在请求里指定 model 和 quantization。model-download 的 cache_only 选项可以显式使用已有快照。
 
+`rank-candidates` 可显式选用本地 Basalt Gemma 4，为已有候选的文本与右侧上下文计分。押韵和音节权重由 Mumble Rhyme 计算。[Basalt 配置与复测](docs/basalt-scoring.md)
+
 仓库提供源代码、测试与本地验证脚本。
 
 ## 开源许可

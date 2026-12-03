@@ -10,6 +10,7 @@ description: Write lyrics and Flow, analyze local vocal WAV, or hand off a timed
 - 用 workspace_files status 确认权限和任务根。工作区内的原文件可读，也可用 import 放入 inputs。候选 Score、干声、FLP 和渲染输出使用新的文件名。清理、恢复和本地导出以工具回执为准。
 - flow_score 的 operation=schema 可查询单个命令的 request。new 可保存分开的歌词、Flow 与旋律。analyze 保留录音观测，在明确要采用的区域用 seed-flow 或 seed-melody。对齐用 align。检查或改写用 check、write、revise 和 compare。保留选用候选的文件和候选下标，下一轮可用 score_file 和 candidate 继续。硬规则只有用户能放宽。
 - 将录音、样本和分轨留在本机。带模型的写词选项读取既有本地缓存。首次下载模型由本机维护者通过已安装的 Flow Score CLI 另行完成。
+- 用户要求用 Basalt 给已有候选打分时，先用 `capabilities` 核对 `basalt_scoring`，再调用 `rank-candidates`，在 `request.scoring_backend` 中选 `basalt-gemma4-12b` 或 `basalt-gemma4-26b`。两款只给传入文本打分。查看候选、右文与联合分数，押韵和音节权重沿用 Mumble Rhyme。省略后端选择时使用原有评分入口。
 - 设置实际 BPM、拍号、参考下拍时间和段长。若有 beat，先用 beat_path 关联实际文件。render 的干 WAV 从 Score 的 sample 0 开始，可能含前导静音。它只作示意、比较与工程占位。
 - 从标准乐谱起步时，调用 `singing-render`，传 `singing_score` 或 `score_file`。现有 Score 可通过 `singing-plan` 选取有歌词对齐的固定音高旋律，保存返回的唱谱。需要把带滑音的旋律转成标准乐谱时，可在确认后选择 `pitch_projection: "initial-midi"`，并按回执检查受影响的音符。选定 `reference`（`en_target` 或 `en_prompt`）与 `grouping`（`continuous` 或 `phrases`），用新 .wav 文件名和 `save_as` 保存。按 `capabilities` 查看宿主配置，演唱途中只使用本机依赖。按回执分别核对谱面输入和实际波形，请用户确认人声听感。
 - 根据目标 FL 工程读回 PPQ、速度和拍号，调用 flow_handoff。score_zero_tick 指文件 sample 0 在工程的目标 tick，reference_downbeat_tick 分别标出拍格参考点。存在拾音或 pre-roll 时保留其差值。用同一个 sample-zero 锚点安放按该时钟导出的 beat、干声和分轨。检查量化误差、已有速度变化/拍号标记和拉伸设置。不同段拥有不同网格时，分段对照实际 FL 时间映射。

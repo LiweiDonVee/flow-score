@@ -7,6 +7,7 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
+from .basalt import release_basalt
 from .core import OPERATIONS, execute
 
 
@@ -42,7 +43,10 @@ def main() -> None:
             import_module(module)
         if find_spec("librosa") is not None:
             getattr(import_module("librosa"), "pyin")
-    create_server().run(transport="stdio")
+    try:
+        create_server().run(transport="stdio")
+    finally:
+        release_basalt()
 
 
 if __name__ == "__main__":

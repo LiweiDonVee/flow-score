@@ -1,0 +1,10 @@
+{
+  "scoring_backend": "basalt-gemma4-12b",
+  "candidates": ["flight", "light", "door"],
+  "target": "night",
+  "left": "Blue signs lose their ",
+  "right": "",
+  "intent": "Replace only the final word. Each suggestion is exactly one spoken English syllable rhyming with night.",
+  "strength": 1.2,
+  "target_syllables": 1
+}

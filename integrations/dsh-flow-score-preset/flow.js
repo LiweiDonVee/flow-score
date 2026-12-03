@@ -9,6 +9,7 @@ const operations = [
   'model-status', 'render', 'singing-plan', 'singing-render', 'diffsinger-input', 'evaluate',
 ]
 const readFields = ['audio_path', 'beat_path', 'profile_path']
+const basaltRankBackends = ['basalt-gemma4-12b', 'basalt-gemma4-26b']
 const maxInline = 128 * 1024
 
 function scoreFrom(document, candidate, field = "score") {
@@ -54,10 +55,13 @@ export function registerFlowTools({config, tool, grant, serial, addressed, exist
 
   tool({
     name: 'flow_score',
-    description: 'Run the installed Flow Score CLI with its normal JSON request. Call schema for an operation schema. Use score_file to continue an existing Score and save_as for a new response file. render writes a dry formant WAV. singing-plan compiles selected melody notes and singing-render writes a dry local SoulX-Singer WAV from MIDI notes and English syllables. Both WAVs start at sample zero. Model-backed commands use local cached weights only.',
+    description: 'Run the installed Flow Score CLI with its normal JSON request. Call schema for an operation schema. Use score_file to continue an existing Score and save_as for a new response file. rank-candidates can explicitly score supplied lyrics with either local Basalt Gemma backend. render writes a dry formant WAV. singing-plan compiles selected melody notes and singing-render writes a dry local SoulX-Singer WAV from MIDI notes and English syllables. Both WAVs start at sample zero. Model-backed commands use local cached weights only.',
     parameters: {type: 'object', additionalProperties: false, required: ['operation'], properties: {
       operation: {enum: operations},
-      request: {type: 'object', additionalProperties: true},
+      request: {type: 'object', additionalProperties: true, properties: {
+        scoring_backend: {type: 'string', enum: ['mumble-rhyme', ...basaltRankBackends],
+          description: 'For rank-candidates. Select Basalt explicitly to score supplied candidates. Omit to use Mumble Rhyme.'},
+      }},
       save_as: {type: 'string', description: 'Optional new .json path in this task output tree.'},
       ...fileParameters,
     }},
@@ -71,6 +75,7 @@ export function registerFlowTools({config, tool, grant, serial, addressed, exist
         const request = {...args.request}
         if (args.candidate !== undefined && !args.score_file) throw Error('candidate requires score_file')
         const singingRender = args.operation === 'singing-render'
+        const basaltRank = args.operation === 'rank-candidates' && basaltRankBackends.includes(request.scoring_backend)
         if (args.score_file) {
           const field = singingRender ? 'singing_score' : 'score'
           if (request[field] !== undefined) throw Error('Supply request.' + field + ' or score_file')
@@ -117,7 +122,7 @@ export function registerFlowTools({config, tool, grant, serial, addressed, exist
         const argv = [args.operation, '--input', '-']
         if (responseFile) argv.push('--output', responseFile)
         const result = await runProcess(argv, {cwd, env}, exec.signal,
-          {executable, input: JSON.stringify(request), killTree: singingRender})
+          {executable, input: JSON.stringify(request), killTree: singingRender || basaltRank})
         if (result.interrupted || ![0, 2].includes(result.exit_code)) throw Error('Flow Score exited before returning a complete response')
 
         if (responseFile && (await exists(responseFile))) {

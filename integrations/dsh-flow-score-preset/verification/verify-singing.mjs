@@ -8,6 +8,8 @@ import {setTimeout as delay} from 'node:timers/promises'
 
 const lab = path.resolve(process.argv[2])
 const requestPath = path.resolve(process.argv[3])
+const mode = process.argv[4] ?? 'singing'
+assert.ok(['singing', 'basalt'].includes(mode))
 const work = path.join(lab, 'work')
 const delivery = path.join(lab, 'delivery')
 const workspace = path.join(delivery, 'dsh-workspace')
@@ -15,13 +17,15 @@ const evidence = path.join(delivery, 'receipts')
 const desktop = path.join(process.env.LOCALAPPDATA, 'Programs', 'DeepSeek Harness')
 const preset = 'flow-score-production'
 const home = path.join(work, 'dsh-home')
-const profile = 'singing-check'
+const profile = mode === 'basalt' ? 'basalt-check' : 'singing-check'
 const pkg = await realpath(path.join(home, 'profiles', profile, 'node_modules', 'dsh-flow-score-preset'))
 const json = async input => JSON.parse(await readFile(input,'utf8'))
 const save = (name,value) => writeFile(path.join(evidence,name),JSON.stringify(value,null,2)+'\n')
 const sha = async input => createHash('sha256').update(await readFile(input)).digest('hex')
 const bundle = await json(path.join(pkg,'package.json'))
-assert.equal(bundle.version, '0.1.3')
+assert.equal(bundle.version, (await json(new URL('../package.json', import.meta.url))).version)
+const packed = {version:bundle.version,installed:pkg,sha256:await sha(
+  path.join(delivery,'packages',`dsh-flow-score-preset-${bundle.version}.tgz`))}
 const secret = randomBytes(32).toString('hex')
 const probe = fileURLToPath(new URL('./host-probe.mjs', import.meta.url)).replaceAll('\\', '/')
 const patch = path.join(work,'dsh-verify-patch.json')
@@ -38,6 +42,7 @@ Object.assign(env, {ELECTRON_RUN_AS_NODE:'1', DSH_HOME:home, DSH_AGENTS_HOME:pat
   DSH_TELEMETRY_DISABLED:'1', TEMP:path.join(work,'tmp'), TMP:path.join(work,'tmp'),
   FLOW_SCORE_EXECUTABLE:path.join(work,'core-venv','Scripts','flow-score.exe'),
   FLOW_SCORE_SOULX_CONFIG:path.join(work,'soulx.json'),
+  FLOW_SCORE_BASALT_CONFIG:path.join(work,'basalt.json'),
   FLOW_VERIFY_WORKSPACE:workspace, FLOW_VERIFY_SECRET:secret, NO_PROXY:'127.0.0.1,localhost'})
 const bin = path.join(desktop,'resources','app.asar','dsh','node_modules','@deepseek-ai','dsh-desktop-host','lib','cli.js')
 const child = spawn(path.join(desktop,'DeepSeek Harness.exe'),['--expose-internals',bin,'--profile',profile,
@@ -87,11 +92,65 @@ try{
   assert.deepEqual(new Set(selected.tools),new Set(['workspace_files','flstudio','flow_score','flow_handoff','skill']))
   const skill=await tool('skill',{name:'flow-score-production'})
   assert.ok(skill)
-  assert.match(await readFile(path.join(pkg,'skills','flow-score-production','SKILL.md'),'utf8'),/singing-render/)
   const capability=await tool('flow_score',{operation:'capabilities'})
-  assert.equal(capability.result.version,'0.1.4')
-  assert.equal(capability.result.singing.status,'paths_configured')
-  assert.ok(capability.result.operations.includes('singing-plan'))
+  assert.equal(capability.result.version,'0.1.5')
+  if (mode === 'basalt') await checkBasalt(selected, skill, capability.result)
+  else await checkSinging(selected, skill, capability.result)
+  console.log('Verified DSH',bundle.version,mode,'in isolated session',sessionId)
+} catch(error){
+  console.error(redact(error.stack??String(error)))
+  process.exitCode=1
+} finally {
+  if (origin&&cookie) await api('exit').catch(()=>{if(!closed)child.kill()})
+  else if(!closed) child.kill()
+  if(!await Promise.race([exited.then(()=>true),delay(12000,false,{ref:false})])&&!closed) child.kill()
+  await exited.catch(()=>{})
+  await writeFile(path.join(evidence,mode === 'basalt' ? 'dsh-basalt-host.log' : 'dsh-host.log'),redact(logs))
+}
+
+async function checkBasalt(selected, skill, capability) {
+  const backends = ['basalt-gemma4-12b', 'basalt-gemma4-26b']
+  assert.equal(capability.basalt_scoring.status,'configured')
+  assert.ok(capability.basalt_scoring.engine_exists)
+  const skillText=await readFile(path.join(pkg,'skills','flow-score-production','SKILL.md'),'utf8')
+  for (const backend of backends) {
+    assert.ok(skillText.includes(backend) && capability.basalt_scoring.model_files_exist[backend])
+  }
+  const schema=await tool('flow_score',{operation:'schema',request:{command:'rank-candidates'}})
+  assert.equal(schema.result.request.properties.scoring_backend.default,'mumble-rhyme')
+  assert.equal((await api('permission',{preset:'read-only'})).sandbox,'read-only')
+  const sample=await json(requestPath)
+  delete sample.scoring_backend
+  const request={...sample, right:' to read.'}
+  const rank=(opts, extra={}) => tool('flow_score',{operation:'rank-candidates',request:{...request,...opts},...extra})
+  const baseline=await rank({use_model:false})
+  assert.equal(baseline.result.scoring_mode,'phonetic_only')
+  const rhymeWeights=response=>Object.fromEntries(response.candidates.map(row=>[row.text,[row.rhyme,row.syllable_weight]]))
+  const denied=await rank({use_model:false},{save_as:'denied-rank.json'})
+  assert.equal(denied.status,'rejected')
+  const results={}
+  for (const backend of backends) {
+    const rated=await rank({scoring_backend:backend})
+    assert.ok(rated.ok,JSON.stringify(rated))
+    const value=rated.result
+    assert.equal(value.scoring_backend,backend)
+    assert.equal(value.scoring_mode,'supplied_scores')
+    assert.deepEqual(value.candidates.map(row=>row.text),['light','flight','door'])
+    assert.deepEqual(rhymeWeights(value),rhymeWeights(baseline.result))
+    assert.deepEqual(value.basalt.input_scores.map(row=>row.tokens[0].token_id),[10224,2214,5232])
+    assert.ok(value.basalt.input_scores.every(row=>row.candidate.tokens===1 && row.right.tokens===3))
+    results[backend]=value
+  }
+  await save('dsh-basalt.json',{status:'verified',sessionId,activePreset:selected.declaredPreset,tools:selected.tools,
+    package:packed,capability:capability.basalt_scoring,skill:{name:skill.name,provider:skill.provider},
+    scoringDefault:schema.result.request.properties.scoring_backend.default,
+    deniedWrite:denied,input:request,baseline:baseline.result,results,agentModelRequests:0})
+}
+
+async function checkSinging(selected, skill, capability) {
+  assert.match(await readFile(path.join(pkg,'skills','flow-score-production','SKILL.md'),'utf8'),/singing-render/)
+  assert.equal(capability.singing.status,'paths_configured')
+  assert.ok(capability.operations.includes('singing-plan'))
   const template=(await json(requestPath)).singing_score
   const sample={operation:'singing-render',request:{singing_score:template,output_path:'denied.wav'}}
   assert.equal((await api('permission',{preset:'read-only'})).sandbox,'read-only')
@@ -132,18 +191,8 @@ try{
   assert.equal(duplicate.status,'rejected')
   assert.equal(await sha(voice.result.audio.path),voice.result.audio.sha256)
   await save('dsh.json',{status:'verified',sessionId,activePreset:selected.declaredPreset,tools:selected.tools,
-    package:{version:bundle.version,installed:pkg,sha256:await sha(path.join(delivery,'packages','dsh-flow-score-preset-0.1.3.tgz'))},
-    capability:capability.result.singing,skill:{name:skill.name,provider:skill.provider,resourceBase:skill.resourceBase},
+    package:packed,
+    capability:capability.singing,skill:{name:skill.name,provider:skill.provider,resourceBase:skill.resourceBase},
     guard:{readOnly:denied,outside:escaped,overwrite:duplicate},
     compiled:plan.saved_as,voice:voice.result,handoff,modelRequests:0})
-  console.log('Verified DSH',bundle.version,'in isolated session',sessionId)
-} catch(error){
-  console.error(redact(error.stack??String(error)))
-  process.exitCode=1
-} finally {
-  if (origin&&cookie) await api('exit').catch(()=>{if(!closed)child.kill()})
-  else if(!closed) child.kill()
-  if(!await Promise.race([exited.then(()=>true),delay(12000,false,{ref:false})])&&!closed) child.kill()
-  await exited.catch(()=>{})
-  await writeFile(path.join(evidence,'dsh-host.log'),redact(logs))
 }

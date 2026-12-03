@@ -4,12 +4,14 @@
 
 ## 安装与选择
 
-1. 使用已安装的 Flow Score 0.1.4 和可执行的 FL Studio CLI。编曲保存及混音需要受保护入口可调用的 FL Studio CLI 1.3.0.dev10 和本机 FL Studio 2026。包里有两份 scoped Skills。
+1. 使用已安装的 Flow Score 0.1.5 和可执行的 FL Studio CLI。编曲保存及混音需要受保护入口可调用的 FL Studio CLI 1.3.0.dev10 和本机 FL Studio 2026。包里有两份 scoped Skills。
 2. 启动 DSH 前，为 Host 进程设置 FLOW_SCORE_EXECUTABLE，值为已安装的 Flow Score CLI 绝对路径。FL 默认使用用户 uv tools 的 flstudio-cli Python，Host 可在 production-workspace 子插件里配置 python 和 flowExecutable 两个绝对路径。这里的配置由维护者提供。
 3. 在目标 profile 的插件管理器安装本地 tgz。CLI 可使用 dsh plugin --profile PROFILE add PATH_TO_TGZ。为自己准备新 profile 时可先用 dsh --profile PROFILE --from-default-profile web --dump-config 初始化。不要把已有 profile 名用作此初始化目标。
 4. 新建会话，在 Agent 预设里选 **Flow Score 歌曲制作（自主保护）**。按需要启用该会话的 **workspace-write**，然后用 workspace_files status 验证任务根与权限。用 flow_score capabilities 核对 Flow Score，用 flstudio 的参数数组 ["--version"] 核对 FL 适配器。
 
 ## 使用
+
+`flow_score` 的 `rank-candidates` 可通过 `request.scoring_backend` 显式选择 `basalt-gemma4-12b` 或 `basalt-gemma4-26b`。省略该字段走原有 Mumble Rhyme 评分。使用 `capabilities` 查看本机两份模型文件的配置状态。[配置及请求示例](https://github.com/LiweiDonVee/flow-score/blob/main/docs/basalt-scoring.md)
 
 Flow Score 的演唱工具可直接读纯乐谱。`singing-plan` 从现有 Score 选已对齐的离散旋律音符，也可直接给 `singing-render` 一份整数 tick、MIDI 音高与英文音节的乐谱。介绍和本机 GPU 配置见 [SoulX-Singer](https://github.com/LiweiDonVee/flow-score/blob/main/docs/soulx-singer.md)。选择已配置的参考样例和连唱方式，保存新的干声 WAV 与回执。两种演唱设置由每次调用单独选择。
 

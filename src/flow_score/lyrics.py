@@ -20,14 +20,16 @@ from yaml import YAMLError
 from mumble_rhyme.model import LocalModel
 from mumble_rhyme.phonetics import VOWELS, RhymeEngine
 from mumble_rhyme.profile import Profile
-from mumble_rhyme.service import LyricService, validate_candidates
+from mumble_rhyme.service import LyricService, validate_candidates, validate_preferences
 
+from .basalt import BasaltBackend, score_basalt
 from .score import Alignment, Data, FlowSlot, Id, Index, LyricAnchor, LyricLine, Score, canonical_hash, next_score
 
 WORDS = re.compile(r"[^\W_]+(?:['’][^\W_]+)*", re.UNICODE)
 DIPHTHONGS = frozenset({"AY", "AW", "OY", "EY", "OW"})
 ModelSize = Literal["4b", "9b"]
 Quantization = Literal["nf4", "none"]
+ScoringBackend = Literal["mumble-rhyme"] | BasaltBackend
 _IN_PROCESS_LOCK = RLock()
 _active_model: LocalModel | None = None
 
@@ -133,9 +135,25 @@ def search_lyrics(*, model: ModelSize | None = None, quantization: Quantization 
 
 
 def rank_candidates(*, model: ModelSize | None = None, quantization: Quantization | None = None,
-                    use_model: bool = True, model_scores: list[float] | None = None, **request) -> dict:
+                    use_model: bool = True, model_scores: list[float] | None = None,
+                    scoring_backend: ScoringBackend = "mumble-rhyme", **request) -> dict:
     """Rank standalone text with the original scoring response."""
     request = _with_profile(request) | {"use_model": use_model, "model_scores": model_scores}
+    if scoring_backend != "mumble-rhyme":
+        if not use_model or model_scores is not None or model is not None or quantization is not None:
+            raise ValueError("Basalt scoring needs use_model and its own selection without Qwen or supplied scores")
+        candidates = request["candidates"]
+        validate_candidates(candidates)
+        validate_preferences(request["target"], request.get("strength", 2.0), request.get("target_syllables"))
+        service = get_mumble()
+        if request.get("profile"):
+            service.profile.overlay(request["profile"])
+        with _IN_PROCESS_LOCK:
+            scored = score_basalt(
+                scoring_backend, candidates, request.get("left", ""), request.get("right", ""), request.get("intent", ""),
+            )
+        request["model_scores"] = [row["joint"]["mean_logp"] for row in scored["input_scores"]]
+        return service.rank(**request) | {"scoring_backend": scoring_backend, "basalt": scored}
     if use_model and model_scores is None:
         return _model_query("rank", request, model, quantization)
     return get_mumble().rank(**request)
