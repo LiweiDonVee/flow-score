@@ -9,7 +9,7 @@ const operations = [
   'model-status', 'render', 'singing-plan', 'singing-render', 'diffsinger-input', 'evaluate',
 ]
 const readFields = ['audio_path', 'beat_path', 'profile_path']
-const basaltRankBackends = ['basalt-gemma4-12b', 'basalt-gemma4-26b']
+const basaltRankBackends = ['basalt-gemma4-12b', 'basalt-gemma4-26b', 'basalt-qwen4-35b-a3b-nvfp4']
 const maxInline = 128 * 1024
 
 function scoreFrom(document, candidate, field = "score") {
@@ -55,7 +55,7 @@ export function registerFlowTools({config, tool, grant, serial, addressed, exist
 
   tool({
     name: 'flow_score',
-    description: 'Run the installed Flow Score CLI with its normal JSON request. Call schema for an operation schema. Use score_file to continue an existing Score and save_as for a new response file. rank-candidates can explicitly score supplied lyrics with either local Basalt Gemma backend. render writes a dry formant WAV. singing-plan compiles selected melody notes and singing-render writes a dry local SoulX-Singer WAV from MIDI notes and English syllables. Both WAVs start at sample zero. Model-backed commands use local cached weights only.',
+    description: 'Run the installed Flow Score CLI with its normal JSON request. Call schema for an operation schema. Use score_file to continue an existing Score and save_as for a new response file. rank-candidates can explicitly score supplied lyrics with a local Basalt Gemma or Qwen4 backend. render writes a dry formant WAV. singing-plan compiles selected melody notes and singing-render writes a dry local SoulX-Singer WAV from MIDI notes and English syllables. Both WAVs start at sample zero. Model-backed commands use local cached weights only.',
     parameters: {type: 'object', additionalProperties: false, required: ['operation'], properties: {
       operation: {enum: operations},
       request: {type: 'object', additionalProperties: true, properties: {

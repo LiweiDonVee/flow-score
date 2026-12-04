@@ -9,7 +9,7 @@ import {setTimeout as delay} from 'node:timers/promises'
 const lab = path.resolve(process.argv[2])
 const requestPath = path.resolve(process.argv[3])
 const mode = process.argv[4] ?? 'singing'
-assert.ok(['singing', 'basalt'].includes(mode))
+assert.ok(['singing', 'basalt', 'qwen4'].includes(mode))
 const work = path.join(lab, 'work')
 const delivery = path.join(lab, 'delivery')
 const workspace = path.join(delivery, 'dsh-workspace')
@@ -17,7 +17,7 @@ const evidence = path.join(delivery, 'receipts')
 const desktop = path.join(process.env.LOCALAPPDATA, 'Programs', 'DeepSeek Harness')
 const preset = 'flow-score-production'
 const home = path.join(work, 'dsh-home')
-const profile = mode === 'basalt' ? 'basalt-check' : 'singing-check'
+const profile = mode === 'singing' ? 'singing-check' : 'basalt-check'
 const pkg = await realpath(path.join(home, 'profiles', profile, 'node_modules', 'dsh-flow-score-preset'))
 const json = async input => JSON.parse(await readFile(input,'utf8'))
 const save = (name,value) => writeFile(path.join(evidence,name),JSON.stringify(value,null,2)+'\n')
@@ -94,8 +94,8 @@ try{
   assert.ok(skill)
   const capability=await tool('flow_score',{operation:'capabilities'})
   assert.equal(capability.result.version,'0.1.5')
-  if (mode === 'basalt') await checkBasalt(selected, skill, capability.result)
-  else await checkSinging(selected, skill, capability.result)
+  if (mode === 'singing') await checkSinging(selected, skill, capability.result)
+  else await checkBasalt(selected, skill, capability.result)
   console.log('Verified DSH',bundle.version,mode,'in isolated session',sessionId)
 } catch(error){
   console.error(redact(error.stack??String(error)))
@@ -105,13 +105,14 @@ try{
   else if(!closed) child.kill()
   if(!await Promise.race([exited.then(()=>true),delay(12000,false,{ref:false})])&&!closed) child.kill()
   await exited.catch(()=>{})
-  await writeFile(path.join(evidence,mode === 'basalt' ? 'dsh-basalt-host.log' : 'dsh-host.log'),redact(logs))
+  await writeFile(path.join(evidence,mode === 'singing' ? 'dsh-host.log' : `dsh-${mode}-host.log`),redact(logs))
 }
 
 async function checkBasalt(selected, skill, capability) {
-  const backends = ['basalt-gemma4-12b', 'basalt-gemma4-26b']
+  const qwen = mode === 'qwen4'
+  const backends = qwen ? ['basalt-qwen4-35b-a3b-nvfp4'] : ['basalt-gemma4-12b', 'basalt-gemma4-26b']
   assert.equal(capability.basalt_scoring.status,'configured')
-  assert.ok(capability.basalt_scoring.engine_exists)
+  assert.ok(qwen ? capability.basalt_scoring.qwen4.engine_exists : capability.basalt_scoring.engine_exists)
   const skillText=await readFile(path.join(pkg,'skills','flow-score-production','SKILL.md'),'utf8')
   for (const backend of backends) {
     assert.ok(skillText.includes(backend) && capability.basalt_scoring.model_files_exist[backend])
@@ -121,7 +122,7 @@ async function checkBasalt(selected, skill, capability) {
   assert.equal((await api('permission',{preset:'read-only'})).sandbox,'read-only')
   const sample=await json(requestPath)
   delete sample.scoring_backend
-  const request={...sample, right:' to read.'}
+  const request=qwen ? sample : {...sample, right:' to read.'}
   const rank=(opts, extra={}) => tool('flow_score',{operation:'rank-candidates',request:{...request,...opts},...extra})
   const baseline=await rank({use_model:false})
   assert.equal(baseline.result.scoring_mode,'phonetic_only')
@@ -135,13 +136,21 @@ async function checkBasalt(selected, skill, capability) {
     const value=rated.result
     assert.equal(value.scoring_backend,backend)
     assert.equal(value.scoring_mode,'supplied_scores')
-    assert.deepEqual(value.candidates.map(row=>row.text),['light','flight','door'])
     assert.deepEqual(rhymeWeights(value),rhymeWeights(baseline.result))
-    assert.deepEqual(value.basalt.input_scores.map(row=>row.tokens[0].token_id),[10224,2214,5232])
-    assert.ok(value.basalt.input_scores.every(row=>row.candidate.tokens===1 && row.right.tokens===3))
+    if (qwen) {
+      assert.equal(value.basalt.runtime.context_tokens,256)
+      assert.equal(value.basalt.runtime.prompt_cache_slots,0)
+      assert.ok(value.basalt.input_scores.every(row=>row.prefix_tokens_reused===0 &&
+        row.candidate.tokens>0 && row.right.tokens>0 &&
+        row.tokens.every(token=>![248068,248069].includes(token.token_id) && Number.isFinite(token.logp))))
+    } else {
+      assert.deepEqual(value.candidates.map(row=>row.text),['light','flight','door'])
+      assert.deepEqual(value.basalt.input_scores.map(row=>row.tokens[0].token_id),[10224,2214,5232])
+      assert.ok(value.basalt.input_scores.every(row=>row.candidate.tokens===1 && row.right.tokens===3))
+    }
     results[backend]=value
   }
-  await save('dsh-basalt.json',{status:'verified',sessionId,activePreset:selected.declaredPreset,tools:selected.tools,
+  await save(`dsh-${mode}.json`,{status:'verified',sessionId,activePreset:selected.declaredPreset,tools:selected.tools,
     package:packed,capability:capability.basalt_scoring,skill:{name:skill.name,provider:skill.provider},
     scoringDefault:schema.result.request.properties.scoring_backend.default,
     deniedWrite:denied,input:request,baseline:baseline.result,results,agentModelRequests:0})

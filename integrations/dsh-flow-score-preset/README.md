@@ -11,7 +11,7 @@
 
 ## 使用
 
-`flow_score` 的 `rank-candidates` 可通过 `request.scoring_backend` 显式选择 `basalt-gemma4-12b` 或 `basalt-gemma4-26b`。省略该字段走原有 Mumble Rhyme 评分。使用 `capabilities` 查看本机两份模型文件的配置状态。[配置及请求示例](https://github.com/LiweiDonVee/flow-score/blob/main/docs/basalt-scoring.md)
+`flow_score` 的 `rank-candidates` 可通过 `request.scoring_backend` 显式选择本机已配置的 Basalt Gemma 或 Qwen4。省略该字段走原有 Mumble Rhyme 评分。使用 `capabilities` 查看模型文件的配置状态。[配置及请求示例](https://github.com/LiweiDonVee/flow-score/blob/main/docs/basalt-scoring.md)
 
 Flow Score 的演唱工具可直接读纯乐谱。`singing-plan` 从现有 Score 选已对齐的离散旋律音符，也可直接给 `singing-render` 一份整数 tick、MIDI 音高与英文音节的乐谱。介绍和本机 GPU 配置见 [SoulX-Singer](https://github.com/LiweiDonVee/flow-score/blob/main/docs/soulx-singer.md)。选择已配置的参考样例和连唱方式，保存新的干声 WAV 与回执。两种演唱设置由每次调用单独选择。
 

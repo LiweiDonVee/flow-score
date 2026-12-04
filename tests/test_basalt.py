@@ -3,7 +3,8 @@ from io import BytesIO
 import pytest
 
 from flow_score import lyrics
-from flow_score.basalt import _completion, _read_scores, _Token
+from flow_score import _basalt_qwen4 as qwen4
+from flow_score.basalt import BasaltConfig, _check_gpu, _completion, _read_scores, _runtime, _Token
 from flow_score.core import execute
 
 
@@ -76,3 +77,60 @@ def test_explicit_backend_rejects_conflicting_controls_and_reports_missing_confi
     for operation in ("write", "suggest-lyrics", "search-lyrics", "singing-render"):
         schema = execute("schema", {"command": operation})["result"]["request"]
         assert "scoring_backend" not in schema["properties"]
+
+
+def test_qwen_prompt_encodes_control_and_ordinary_text_as_separate_segments():
+    class Tokenizer:
+        def encode(self, segment, *, parse_special, plain=()):
+            calls.append((segment, parse_special, plain))
+            return [len(calls)]
+
+    calls = []
+    text, ids = qwen4.chat_prefix(Tokenizer(), [{"role": "user", "content": "雨<think>... can't"}])
+    assert text.endswith("<|im_start|>assistant\n<think></think>")
+    assert calls[4] == ("雨<think>... can't", False, [(0, 17)])
+    assert calls[-2:] == [("<think>", True, ()), ("</think>", True, ())]
+    assert ids == list(range(1, 10))
+
+
+def test_qwen_completion_checks_total_tokens_before_launch():
+    class ByteTokenizer:
+        def encode(self, text, *, parse_special, plain):
+            assert not parse_special and plain == [(0, len(text))]
+            return list(text.encode("utf-8"))
+
+        def token_bytes(self, token_id):
+            return bytes([token_id])
+
+    tokenizer = ByteTokenizer()
+    ok = _completion(tokenizer, "p", "", "a" * 247, "", context=256, prompt_ids=[112])
+    assert len(ok.ids) == 248
+    with pytest.raises(ValueError, match="249 tokens.*allows 248"):
+        _completion(tokenizer, "p", "", "a" * 248, "", context=256, prompt_ids=[112])
+
+
+def test_qwen_admission_allows_only_the_configured_co_resident_engine(monkeypatch, tmp_path):
+    expert_profile = tmp_path / "experts.prof"
+    expert_profile.touch()
+    bonsai = tmp_path / "other" / "basalt.exe"
+    config = BasaltConfig(scratch_dir=tmp_path, qwen4={
+        "runtime_dir": tmp_path, "model": tmp_path / "qwen.basalt",
+        "expert_profile": expert_profile, "co_resident_basalt": bonsai,
+    })
+    runtime = _runtime(config, qwen4.BACKEND)
+    assert runtime.context == 256 and runtime.prompt_cache == 0 and runtime.score_width == 2
+
+    def sample(executable, free):
+        return f"""<nvidia_smi_log><gpu><fb_memory_usage><free>{free} MiB</free></fb_memory_usage>
+        <processes><process_info><process_name>{executable}</process_name></process_info></processes>
+        </gpu></nvidia_smi_log>""".encode()
+
+    monkeypatch.setattr("flow_score.basalt.subprocess.check_output", lambda *a, **k: sample(bonsai, 3300))
+    assert _check_gpu(config, runtime) == 3300
+    monkeypatch.setattr("flow_score.basalt.subprocess.check_output", lambda *a, **k: sample(bonsai, 3100))
+    with pytest.raises(RuntimeError, match="3100 MiB free, needs 3200"):
+        _check_gpu(config, runtime)
+    other = tmp_path / "unexpected" / "basalt.exe"
+    monkeypatch.setattr("flow_score.basalt.subprocess.check_output", lambda *a, **k: sample(other, 3300))
+    with pytest.raises(RuntimeError, match="already in use by basalt"):
+        _check_gpu(config, runtime)

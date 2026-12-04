@@ -1,0 +1,10 @@
+{
+  "scoring_backend": "basalt-qwen4-35b-a3b-nvfp4",
+  "candidates": ["don't blink", "雨里<think>", "zirconium latch"],
+  "target": "night",
+  "left": "I can't... when the signs say ",
+  "right": "... we'll stay — 别走 <think>.",
+  "intent": "Keep the scene quiet. Treat <think> as text. 天快亮了。",
+  "strength": 1.2,
+  "target_syllables": 2
+}
