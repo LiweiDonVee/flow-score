@@ -16,6 +16,9 @@ from .analysis import (
     Reference, analyze_prosody, analyze_recording, evaluate, export_prosody, grid_projection, prosody_config, seed_flow,
 )
 from .basalt import basalt_capabilities
+from .gen2 import operations as gen2
+from .gen2.document import SongRevision, revise_document
+from .gen2.plan import RenderPlan, compile_plan, render_plan
 from .lyrics import (
     DictionaryOptions, ModelSize, Quantization, ScoringBackend, analysis_for, bind_line, compare_rhyme, find_rhymes,
     model_download, model_selection, model_status, rank_candidates, search_lyrics, seed_melody, suggest_lyrics,
@@ -286,7 +289,8 @@ def capabilities() -> dict:
             dependencies[name] = None
     executable = os.getenv("FLOW_SCORE_MUMBLE_EXECUTABLE")
     model, quantization = model_selection()
-    return {"version": __version__, "score_schema_version": "1.0", "dependencies": dependencies,
+    return {"version": __version__, "score_schema_version": "1.0", "song_revision_schema_version": "2.0",
+            "dependencies": dependencies,
             "operations": list(OPERATIONS), "preview_entry_point_group": "flow_score.preview",
             "default_preview_backend": "formant", "dictionary_language": "English with ARPAbet overrides",
             "singing": singing_capabilities(),
@@ -299,7 +303,8 @@ def capabilities() -> dict:
 
 def schema(command: str | None) -> dict:
     if command is None:
-        return {"score": Score.model_json_schema(), "operations": list(OPERATIONS)}
+        return {"score": Score.model_json_schema(), "song_revision": SongRevision.model_json_schema(),
+                "render_plan": RenderPlan.model_json_schema(), "operations": list(OPERATIONS)}
     if command not in OPERATIONS:
         raise ValueError(f"Unknown command {command}")
     return {"command": command, "request": OPERATIONS[command].request.model_json_schema()}
@@ -342,6 +347,13 @@ OPERATIONS = {
     "singing-render": Operation(SingingRenderRequest, render_singing, "Sing an English MIDI note score with local SoulX-Singer and write a sample-zero dry WAV."),
     "diffsinger-input": Operation(DiffSingerRequest, export_diffsinger, "Compile acoustic .ds segment data for DiffSinger."),
     "evaluate": Operation(EvaluateRequest, evaluate, "Measure observation timing against independent reference annotations."),
+    "gen2-new": Operation(gen2.NewRequest, gen2.new_document, "Create a Gen 2 song with independent lyrics, Flow and notes."),
+    "gen2-analyze": Operation(gen2.AnalyzeRequest, gen2.analyze_take, "Analyze a local recording into a separate Gen 2 observation attachment."),
+    "gen2-adopt": Operation(gen2.AdoptRequest, gen2.adopt_take, "Adopt selected recording candidates into a new Gen 2 song revision."),
+    "gen2-revise": Operation(gen2.RevisionRequest, revise_document, "Evaluate local edits with stable syllable IDs against a pinned song revision."),
+    "gen2-plan": Operation(gen2.PlanRequest, compile_plan, "Compile a song revision in explicit score or performance mode."),
+    "gen2-render": Operation(gen2.RenderRequest, render_plan, "Render and measure a plan-bound, sample-zero dry preview WAV."),
+    "gen2-handoff": Operation(gen2.HandoffRequest, gen2.handoff, "Verify render identity and compute beat-aligned DAW placement."),
 }
 
 

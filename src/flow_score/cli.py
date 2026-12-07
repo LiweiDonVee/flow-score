@@ -35,10 +35,13 @@ def main(argv: list[str] | None = None) -> int:
             source = (Path(args.input).read_text(encoding="utf-8-sig")
                       if args.input and args.input != "-" else sys.stdin.buffer.read().decode("utf-8-sig"))
             request = json.loads(source if source.strip() or not model_command_defaults else "{}")
-        if (args.output and args.command in {"render", "singing-render", "export-prosody", "analyze-prosody"} and isinstance(request, dict) and
-                isinstance(request.get("output_path"), str) and
-                Path(args.output).resolve() == Path(request["output_path"]).resolve()):
-            raise ValueError("Response --output and artifact output_path must be different files")
+        artifact_fields = {"render": "output_path", "singing-render": "output_path",
+                           "export-prosody": "output_path", "analyze-prosody": "output_path",
+                           "gen2-render": "output_path", "gen2-analyze": "analysis_path"}
+        artifact_field = artifact_fields.get(args.command)
+        artifact = request.get(artifact_field) if artifact_field and isinstance(request, dict) else None
+        if args.output and isinstance(artifact, str) and Path(args.output).resolve() == Path(artifact).resolve():
+            raise ValueError(f"Response --output and artifact {artifact_field} must be different files")
         response = execute(args.command, request)
         output = json.dumps(response, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
         if args.output:
