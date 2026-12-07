@@ -39,3 +39,7 @@ python -B scripts/verify_gen2_fl.py --beat D:/BuildScratch/FlowScore/gen2-demo/c
 ```powershell
 python -B scripts/verify_gen2_soulx_ab.py --creative D:/BuildScratch/FlowScore/gen2-demo/creative --renders D:/BuildScratch/FlowScore/gen2-demo/soulx --output-dir D:/BuildScratch/FlowScore/gen2-demo/ab
 ```
+
+比较两次 SoulX 演唱时，用 `--baseline-renders` 指向旧人声目录，用 `--renders` 指向候选。脚本核对两次的计划、伴奏、采样时钟、参考录音和模型配置。可用 `--route` 只试听一份续稿，`--target-lufs` 设置试听目标，两路都受可用真峰值余量限制。
+
+逐音回执同时保留宽带活动、稳定有声段和连续三帧接近目标音高的时间。目标音高的判断含 75 与 50 音分两档容差，并检查前一音高的延续。遇到跨音符的连续有声段或分析窗口仍有活动时，边界可以是未决。它们用于定位问题，精听和人工音素标注用于确认词的真实起止。
