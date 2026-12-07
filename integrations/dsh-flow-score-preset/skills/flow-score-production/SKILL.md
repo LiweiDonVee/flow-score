@@ -8,7 +8,9 @@ description: Write lyrics and Flow, analyze local vocal WAV, or hand off a timed
 可以从歌词、旋律、Flow、WAV、beat/stems 或已有 FLP 开始。只运行当前需要的环节。
 
 - 用 workspace_files status 确认权限和任务根。工作区内的原文件可读，也可用 import 放入 inputs。候选 Score、干声、FLP 和渲染输出使用新的文件名。清理、恢复和本地导出以工具回执为准。
-- flow_score 的 operation=schema 可查询单个命令的 request。new 可保存分开的歌词、Flow 与旋律。analyze 保留录音观测，在明确要采用的区域用 seed-flow 或 seed-melody。对齐用 align。检查或改写用 check、write、revise 和 compare。保留选用候选的文件和候选下标，下一轮可用 score_file 和 candidate 继续。硬规则只有用户能放宽。
+- `flow_score` 的 `schema` 用 `request.command` 查询单个命令。用 `gen2-new` 从独立的歌词、Flow 或音符起稿。录音可用 `gen2-analyze` 存为观测附件，再用 `gen2-adopt` 采纳明确选中的声学候选，保留原始观测。局部编辑与多个候选用 `gen2-revise`。用新的 `save_as` 保存响应，下一轮通过 `score_file` 和从零开始的 `candidate` 选中所需修订。硬规则只有用户能放宽。
+- 用 `gen2-plan` 编译 `score` 或 `performance` 计划，再以所存计划为 `score_file` 调用 `gen2-render`。设新的 `request.output_path` 保存 WAV，同时用 `save_as` 保存渲染回执。标准乐谱计划可显式选择 `soulx-singer` 演唱。`gen2-handoff` 读取保存的计划与 `receipt_file`，按实际 FL 工程的 `request.ppq` 和文件零点 `request.zero_tick` 验证对齐。选择哪个环节和候选由当前任务决定。
+- 旧 Score 可继续用 `analyze`、`seed-flow`、`seed-melody`、`align`、`check`、`write`、`revise` 和 `compare` 编辑，直接从旧稿生成 WAV 或 FL 交接。用已有 Score 或回执的 `score_file` 接续。
 - 将录音、样本和分轨留在本机。带模型的写词选项读取既有本地缓存。首次下载模型由本机维护者通过已安装的 Flow Score CLI 另行完成。
 - 用户要求用 Basalt 给已有候选打分时，先用 `capabilities` 核对 `basalt_scoring`，再调用 `rank-candidates`，在 `request.scoring_backend` 中选 `basalt-gemma4-12b`、`basalt-gemma4-26b` 或 `basalt-qwen4-35b-a3b-nvfp4`。查看候选、右文与联合分数。Qwen4 的模板与正文合计最多 248 token，超长时根据回执缩短上下文。押韵和音节权重沿用 Mumble Rhyme。省略后端选择时使用原有评分入口。
 - 设置实际 BPM、拍号、参考下拍时间和段长。若有 beat，先用 beat_path 关联实际文件。render 的干 WAV 从 Score 的 sample 0 开始，可能含前导静音。它只作示意、比较与工程占位。

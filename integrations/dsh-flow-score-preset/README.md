@@ -1,15 +1,29 @@
 # Flow Score 歌曲制作（自主保护）
 
-目标 Host 为 DeepSeek Harness 0.2.2-rc.1。这个外置 bundle 通过预设添加受保护的 Flow Score 与 FL Studio CLI 能力，源码和环境依赖独立安装。正常创作在同一会话里推进，每轮可以选择任意制作环节。
+适用于 DeepSeek Harness `0.2.2-rc.5`。安装同一个包即可在普通预设中使用受保护的 `flow_score`，也可选择 **Flow Score 歌曲制作（自主保护）** 使用 Flow Score、FL Studio CLI 和两份制作 Skills。其他预设已有的工具白名单继续生效。
 
 ## 安装与选择
 
-1. 使用已安装的 Flow Score 0.1.5 和可执行的 FL Studio CLI。编曲保存及混音需要受保护入口可调用的 FL Studio CLI 1.3.0.dev10 和本机 FL Studio 2026。包里有两份 scoped Skills。
-2. 启动 DSH 前，为 Host 进程设置 FLOW_SCORE_EXECUTABLE，值为已安装的 Flow Score CLI 绝对路径。FL 默认使用用户 uv tools 的 flstudio-cli Python，Host 可在 production-workspace 子插件里配置 python 和 flowExecutable 两个绝对路径。这里的配置由维护者提供。
-3. 在目标 profile 的插件管理器安装本地 tgz。CLI 可使用 dsh plugin --profile PROFILE add PATH_TO_TGZ。为自己准备新 profile 时可先用 dsh --profile PROFILE --from-default-profile web --dump-config 初始化。不要把已有 profile 名用作此初始化目标。
-4. 新建会话，在 Agent 预设里选 **Flow Score 歌曲制作（自主保护）**。按需要启用该会话的 **workspace-write**，然后用 workspace_files status 验证任务根与权限。用 flow_score capabilities 核对 Flow Score，用 flstudio 的参数数组 ["--version"] 核对 FL 适配器。
+1. 使用本机 Flow Score `0.2.0.dev1` 或带 `gen2-*` 命令的后续版本。保存或混音 FL 工程还需要受保护入口可调用的 FL Studio CLI 1.3.0.dev10 与本机 FL Studio 2026。FL 默认使用用户通过 uv tools 安装的 `flstudio-cli` Python，也可由维护者在 `production-workspace` 配置 `python` 的绝对路径。
+2. 在 DSH home 的 `flow-score-production/runtime.json` 写入本机 Flow Score CLI 的绝对路径。DSH home 默认是 `%USERPROFILE%\.dsh`，也可由启动环境的 `DSH_HOME` 指定。按需在同一文件中添加 `mumbleExecutable` 的绝对路径。两个入口都读取这份本机配置。包内插件可显式覆盖 `flowExecutable`、`mumbleExecutable` 或 `storageRoot`。每项 CLI 路径依次采用插件配置、`runtime.json` 和环境变量 `FLOW_SCORE_EXECUTABLE` 或 `FLOW_SCORE_MUMBLE_EXECUTABLE`。使用自定义 `storageRoot` 时，在两个入口配置相同位置并将 `runtime.json` 放在那里。
+3. 在目标 profile 安装本地 tgz。使用 `dsh plugin --profile PROFILE add PATH_TO_TGZ` 首次安装或直接升级同名包。歌曲制作预设 ID 仍为 `flow-score-production`，重开该预设的会话可继续使用已有作品文件。
+4. 新建或重开会话，调用 `flow_score` 的 `capabilities` 确认 CLI。使用普通预设时，工具回执的 `task_root` 和 `mode` 显示会话输出目录与权限。使用歌曲制作预设时，也可用 `workspace_files` 的 `status` 查任务根，再用 `flstudio` 的参数数组 `["--version"]` 核对 FL 适配器。需要生成文件时选择该会话的 **workspace-write**。
+
+`runtime.json` 示例中的路径应替换为实际安装路径。
+
+```json
+{"flowExecutable":"D:/Tools/flow-score/Scripts/flow-score.exe"}
+```
 
 ## 使用
+
+在 DSH 中通过 `flow_score` 的 `operation` 选择 Gen 2 命令，通过 `request` 传入该命令的参数。相对输出路径从会话任务根解析。用 `schema` 与 `request.command` 查看每个命令的请求结构。
+
+```json
+{"operation":"gen2-new","request":{"id":"first-draft","lyrics":[{"id":"line","text":"Still the night calls"}]},"save_as":"first-draft.json"}
+```
+
+按当前创作需要使用 `gen2-analyze` 保存本机录音的观察文件，再用 `gen2-adopt` 采纳选定的候选。用 `gen2-revise` 修改时间线、词、Flow、音符或对齐关系。把前一回合保存的响应填入顶层 `score_file`，有多个修订候选时通过 `candidate` 选择从零开始的下标。用 `gen2-plan` 编译 `score` 或 `performance` 计划，经 `gen2-render` 保存干声与回执，再用 `gen2-handoff` 读取已保存的计划和 `receipt_file`，计算 FL 时间轴位置。为各阶段的 `save_as` 选新文件名，可保留各版及签名散列。旧 Score 可继续使用 `new`、`revise`、`render` 与歌曲制作预设中的 `flow_handoff`。
 
 `flow_score` 的 `rank-candidates` 可通过 `request.scoring_backend` 显式选择本机已配置的 Basalt Gemma 或 Qwen4。省略该字段走原有 Mumble Rhyme 评分。使用 `capabilities` 查看模型文件的配置状态。[配置及请求示例](https://github.com/LiweiDonVee/flow-score/blob/main/docs/basalt-scoring.md)
 
@@ -20,7 +34,6 @@ Flow Score 的演唱工具可直接读纯乐谱。`singing-plan` 从现有 Score
 
 每个会话有独立任务根。可以继续用同一会话中的 Score、FLP、渲染与决策回执，使用新文件名保留前一版。源文件的独立导入与历史恢复遵循 workspace_files 的保护规则。读取范围和写入权限继承宿主当前工作区与会话授权。发布、上传音频和通用 shell 不属于这个预设的工具面。
 
-受保护的调用不构成 Windows 或第三方 VST 进程的系统沙箱。工程中嵌入的第三方插件需由工作站维护者信任。词典和手写候选不依赖模型，模型相关命令要求本机已有相应依赖和权重。
-如已单独安装带模型依赖的本地 Mumble Rhyme，可为 Host 设置 FLOW_SCORE_MUMBLE_EXECUTABLE（绝对路径）。可选模型命令使用本机已有权重。
+工作站维护者负责信任 Windows、第三方 VST 与本机安装的 CLI。词典与手写候选可直接使用。可选模型命令使用本机已有的依赖和权重。
 
 若 DeepSeek Messages 返回的工具参数不是有效 JSON，预设在当前轮重试该模型步骤至多一次。工具收到的是通过宿主校验后的参数。

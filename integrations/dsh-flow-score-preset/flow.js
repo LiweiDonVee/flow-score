@@ -1,12 +1,22 @@
+import {createHash} from 'node:crypto'
 import * as fs from 'node:fs/promises'
 import path from 'node:path'
 
+const gen2ScoreFields = {
+  'gen2-analyze': 'document',
+  'gen2-adopt': 'document',
+  'gen2-revise': 'document',
+  'gen2-plan': 'document',
+  'gen2-render': 'plan',
+  'gen2-handoff': 'plan',
+}
 const operations = [
   'capabilities', 'schema', 'new', 'validate', 'set-clock', 'analyze',
   'prosody-config', 'analyze-prosody', 'export-prosody', 'grid', 'seed-flow',
   'seed-melody', 'align', 'check', 'compare', 'revise', 'write', 'compare-rhyme',
   'find-rhymes', 'search-lyrics', 'rank-candidates', 'suggest-lyrics',
   'model-status', 'render', 'singing-plan', 'singing-render', 'diffsinger-input', 'evaluate',
+  'gen2-new', ...Object.keys(gen2ScoreFields),
 ]
 const readFields = ['audio_path', 'beat_path', 'profile_path']
 const basaltRankBackends = ['basalt-gemma4-12b', 'basalt-gemma4-26b', 'basalt-qwen4-35b-a3b-nvfp4']
@@ -24,14 +34,32 @@ function scoreFrom(document, candidate, field = "score") {
   return result[field] ?? result
 }
 
-export function registerFlowTools({config, tool, grant, serial, addressed, exists, mode, taskRoot, runProcess}) {
-  const executable = config.flowExecutable ?? process.env.FLOW_SCORE_EXECUTABLE
-  const mumble = config.mumbleExecutable ?? process.env.FLOW_SCORE_MUMBLE_EXECUTABLE
+function gen2From(saved, field, candidate) {
+  const result = saved?.result ?? saved
+  if (candidate !== undefined) {
+    if (field !== 'document') throw Error('A Gen 2 render plan has no revision candidate index')
+    const item = result?.candidates?.[candidate]
+    if (item?.status !== 'eligible' || !item.document) {
+      throw Error('Choose an eligible Gen 2 revision candidate index')
+    }
+    return {value: item.document, pins: item}
+  }
+  if (result?.[field] !== undefined) return {value: result[field], pins: result}
+  if (field === 'document' && result?.candidates) throw Error('Select a Gen 2 revision with candidate')
+  if (saved?.ok === false || result?.schema_version !== '2.0') {
+    throw Error(`Choose a saved Gen 2 ${field} or its successful Flow Score response`)
+  }
+  return {value: result}
+}
+
+export function registerFlowTools({config = {}, resolveRuntime, tool, grant, serial, addressed, exists, mode,
+  taskRoot, runProcess, includeHandoff = true}) {
 
   async function loadJson(g, file) {
     const absolute = await addressed(g, file)
     if (path.extname(absolute).toLowerCase() !== '.json') throw Error('Use an addressed JSON file')
-    return JSON.parse((await fs.readFile(absolute, 'utf8')).replace(/^\uFEFF/, ''))
+    const bytes = await fs.readFile(absolute)
+    return {absolute, bytes, data: JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, ''))}
   }
 
   async function newFile(g, file, extension) {
@@ -42,20 +70,76 @@ export function registerFlowTools({config, tool, grant, serial, addressed, exist
   }
 
   async function loadScore(g, args, field) {
-    const document = await loadJson(g, args.score_file)
+    const {data: document} = await loadJson(g, args.score_file)
     const resolved = field ?? ((document.result ?? document).singing_score ? 'singing_score' : 'score')
     if (resolved === 'singing_score' && args.candidate !== undefined) throw Error('A singing score has no writing-candidate index')
     return scoreFrom(document, args.candidate, resolved)
   }
 
+  async function loadGen2Score(g, args, request, field) {
+    const {data} = await loadJson(g, args.score_file)
+    const {value, pins} = gen2From(data, field, args.candidate)
+    request[field] = value
+    const pin = (name, source) => {
+      if (request[name] === undefined && typeof pins?.[source] === 'string') request[name] = pins[source]
+    }
+    if (args.operation === 'gen2-adopt' || args.operation === 'gen2-revise') pin('base_sha256', 'document_sha256')
+    if (field === 'plan') pin('plan_sha256', 'plan_sha256')
+    if (args.operation === 'gen2-handoff') pin('revision_sha256', 'revision_sha256')
+  }
+
+  async function checkEmbeddedPath(g, file) {
+    if (typeof file !== 'string' || !path.isAbsolute(file) ||
+        (process.platform === 'win32' && !/^[a-z]:[\\/]/i.test(file))) {
+      throw Error('Attached audio must use a fully qualified absolute path in the protected workspace.')
+    }
+    if (path.relative(file, await addressed(g, file)) !== '') {
+      throw Error('Attached audio must use its canonical protected path.')
+    }
+  }
+
+  async function checkGen2Paths(g, operation, request) {
+    for (const clock of [request.clock, request.document?.clock, request.plan?.clock]) {
+      if (clock?.beat?.path != null) await checkEmbeddedPath(g, clock.beat.path)
+    }
+    const takes = request.document?.takes ?? request.takes
+    if (Array.isArray(takes)) {
+      for (const take of takes) {
+        if (take?.audio?.path != null) await checkEmbeddedPath(g, take.audio.path)
+      }
+    }
+    if (operation === 'gen2-revise' && Array.isArray(request.alternatives)) {
+      for (const alternative of request.alternatives) {
+        if (!Array.isArray(alternative?.edits)) continue
+        for (const edit of alternative.edits) {
+          if (edit?.op === 'set_clock' && edit.value?.beat?.path != null) {
+            await checkEmbeddedPath(g, edit.value.beat.path)
+          }
+        }
+      }
+    }
+    if (operation === 'gen2-adopt' && request.analysis_path != null) {
+      const {absolute, data, bytes} = await loadJson(g, request.analysis_path)
+      // Check the same pinned bytes that gen2-adopt will read again.
+      if (createHash('sha256').update(bytes).digest('hex') !== request.analysis_sha256) {
+        throw Error('Observation attachment does not match analysis_sha256')
+      }
+      await checkEmbeddedPath(g, data?.observation?.audio?.path)
+      request.analysis_path = absolute
+    }
+    if (operation === 'gen2-handoff' && request.render_receipt?.audio?.path != null) {
+      await checkEmbeddedPath(g, request.render_receipt.audio.path)
+    }
+  }
+
   const fileParameters = {
-    score_file: {type: 'string', description: 'Addressed Score, singing score, or saved Flow Score response, resolved in the protected workspace.'},
-    candidate: {type: 'integer', minimum: 0, description: 'Optional zero-based candidate index in the saved write or revise response.'},
+    score_file: {type: 'string', description: 'Addressed Score, singing score, Gen 2 document or plan, or a saved response containing one.'},
+    candidate: {type: 'integer', minimum: 0, description: 'Optional zero-based eligible candidate index in a saved write, revise or gen2-revise response.'},
   }
 
   tool({
     name: 'flow_score',
-    description: 'Run the installed Flow Score CLI with its normal JSON request. Call schema for an operation schema. Use score_file to continue an existing Score and save_as for a new response file. rank-candidates can explicitly score supplied lyrics with a local Basalt Gemma or Qwen4 backend. render writes a dry formant WAV. singing-plan compiles selected melody notes and singing-render writes a dry local SoulX-Singer WAV from MIDI notes and English syllables. Both WAVs start at sample zero. Model-backed commands use local cached weights only.',
+    description: 'Run the installed Flow Score CLI with its normal JSON request. Call schema for an operation schema. In shared use, capabilities also reports the protected task root for relative paths. Use save_as for a new response file. Gen 2 keeps lyrics, Flow, melody, take observations and render plans separate. Use score_file to continue a saved document or plan and receipt_file with gen2-handoff to verify a saved Gen 2 render. Legacy Score and singing score operations are also available. rank-candidates supports explicit local Basalt Gemma and Qwen4 scoring. Render dry, sample-aligned WAVs with formant or SoulX-Singer. Model-backed commands use local cached weights only.',
     parameters: {type: 'object', additionalProperties: false, required: ['operation'], properties: {
       operation: {enum: operations},
       request: {type: 'object', additionalProperties: true, properties: {
@@ -63,55 +147,80 @@ export function registerFlowTools({config, tool, grant, serial, addressed, exist
           description: 'For rank-candidates. Select Basalt explicitly to score supplied candidates. Omit to use Mumble Rhyme.'},
       }},
       save_as: {type: 'string', description: 'Optional new .json path in this task output tree.'},
+      receipt_file: {type: 'string', description: 'For gen2-handoff, open an addressed saved gen2-render response in place of request.render_receipt.'},
       ...fileParameters,
     }},
     timeoutMs: 310000,
     execute: async (args, exec) => {
+      const {operation} = args
+      if (!operations.includes(operation)) throw Error('Choose an enabled Flow Score operation')
+      const runtimeConfig = resolveRuntime ? await resolveRuntime() : config
+      const executable = runtimeConfig.flowExecutable ?? process.env.FLOW_SCORE_EXECUTABLE
+      const mumble = runtimeConfig.mumbleExecutable ?? process.env.FLOW_SCORE_MUMBLE_EXECUTABLE
       if (!executable || !path.isAbsolute(executable)) {
-        throw Error('Set FLOW_SCORE_EXECUTABLE to the absolute installed Flow Score CLI path before starting DSH.')
+        throw Error('Configure the absolute installed Flow Score CLI path in the trusted runtime settings or FLOW_SCORE_EXECUTABLE.')
       }
       const g = await grant(exec.agent)
       return serial(g.sessionId, async () => {
         const request = {...args.request}
         if (args.candidate !== undefined && !args.score_file) throw Error('candidate requires score_file')
-        const singingRender = args.operation === 'singing-render'
-        const basaltRank = args.operation === 'rank-candidates' && basaltRankBackends.includes(request.scoring_backend)
+        const gen2 = operation.startsWith('gen2-')
+        const gen2Field = gen2ScoreFields[operation]
+        const singingRender = operation === 'singing-render'
+        const basaltRank = operation === 'rank-candidates' && basaltRankBackends.includes(request.scoring_backend)
         if (args.score_file) {
-          const field = singingRender ? 'singing_score' : 'score'
+          if (gen2 && !gen2Field) throw Error('gen2-new takes a new song request')
+          const field = gen2Field ?? (singingRender ? 'singing_score' : 'score')
           if (request[field] !== undefined) throw Error('Supply request.' + field + ' or score_file')
-          request[field] = await loadScore(g, args, field)
+          if (gen2Field) await loadGen2Score(g, args, request, field)
+          else request[field] = await loadScore(g, args, field)
+        }
+        if (args.receipt_file !== undefined) {
+          if (operation !== 'gen2-handoff') throw Error('receipt_file requires gen2-handoff')
+          if (request.render_receipt !== undefined) throw Error('Supply request.render_receipt or receipt_file')
+          const {data} = await loadJson(g, args.receipt_file)
+          request.render_receipt = data?.result ?? data
         }
         for (const field of readFields) {
           if (request[field] != null) request[field] = await addressed(g, request[field])
         }
-        for (const clock of [request.clock, request.score?.clock, request.singing_score?.clock]) {
-          if (clock?.beat?.path) {
-            if (!path.isAbsolute(clock.beat.path)) throw Error('Use set-clock to bind a protected absolute beat path.')
-            await addressed(g, clock.beat.path)
+        if (gen2) {
+          await checkGen2Paths(g, operation, request)
+        } else {
+          for (const clock of [request.clock, request.score?.clock, request.singing_score?.clock]) {
+            if (clock?.beat?.path) {
+              if (!path.isAbsolute(clock.beat.path)) throw Error('Use set-clock to bind a protected absolute beat path.')
+              await addressed(g, clock.beat.path)
+            }
           }
         }
-        const render = args.operation === 'render'
+        const render = operation === 'render'
+        const gen2Render = operation === 'gen2-render'
         if (render && request.backend !== undefined && request.backend !== 'formant') {
           throw Error('This local preset enables the built-in formant preview. DiffSinger input export is available.')
         }
 
+        const artifactField = operation === 'gen2-analyze' ? 'analysis_path' : 'output_path'
+        const artifactExtension = render || singingRender || gen2Render ? '.wav' : '.json'
         let responseFile
-        if (args.save_as || request.output_path != null) {
+        if (args.save_as || request[artifactField] != null) {
           await taskRoot(g, exec.agent)
           if (args.save_as) responseFile = await newFile(g, args.save_as, '.json')
-          if (request.output_path != null) {
-            request.output_path = await newFile(g, request.output_path, render || singingRender ? '.wav' : '.json')
-            if (responseFile?.toLowerCase() === request.output_path.toLowerCase()) {
-              throw Error('save_as and output_path require separate new paths')
+          if (request[artifactField] != null) {
+            request[artifactField] = await newFile(g, request[artifactField], artifactExtension)
+            if (responseFile && path.relative(responseFile, request[artifactField]) === '') {
+              throw Error(`save_as and ${artifactField} require separate new paths`)
             }
-            await fs.mkdir(path.dirname(request.output_path), {recursive: true})
+            await fs.mkdir(path.dirname(request[artifactField]), {recursive: true})
           }
           if (responseFile) await fs.mkdir(path.dirname(responseFile), {recursive: true})
         }
 
         const writableMode = mode(exec.agent) !== 'read-only'
-        const cwd = (await exists(g.root)) ? g.root : g.workspace
-        const runtime = writableMode && cwd === g.root ? path.join(g.root, '.runtime') : undefined
+        const hasTaskRoot = await exists(g.root)
+        const cwd = hasTaskRoot ? await addressed(g, g.root) : g.workspace
+        if (hasTaskRoot && path.relative(g.root, cwd) !== '') throw Error('Task root alias changed')
+        const runtime = writableMode && hasTaskRoot ? await addressed(g, '.runtime', true) : undefined
         if (runtime) await fs.mkdir(runtime, {recursive: true})
         const env = {...process.env, PYTHONUTF8: '1', PYTHONDONTWRITEBYTECODE: '1',
           HF_HUB_OFFLINE: '1', TRANSFORMERS_OFFLINE: '1', HF_HUB_DISABLE_IMPLICIT_TOKEN: '1',
@@ -119,23 +228,28 @@ export function registerFlowTools({config, tool, grant, serial, addressed, exist
         }
         for (const key of ['FLOW_SCORE_MUMBLE_EXECUTABLE', 'HF_TOKEN', 'HUGGING_FACE_HUB_TOKEN']) delete env[key]
         if (mumble && path.isAbsolute(mumble)) env.FLOW_SCORE_MUMBLE_EXECUTABLE = mumble
-        const argv = [args.operation, '--input', '-']
+        const argv = [operation, '--input', '-']
         if (responseFile) argv.push('--output', responseFile)
+        const killTree = singingRender || basaltRank || (gen2Render && request.backend === 'soulx-singer')
         const result = await runProcess(argv, {cwd, env}, exec.signal,
-          {executable, input: JSON.stringify(request), killTree: singingRender || basaltRank})
+          {executable, input: JSON.stringify(request), killTree})
         if (result.interrupted || ![0, 2].includes(result.exit_code)) throw Error('Flow Score exited before returning a complete response')
 
         if (responseFile && (await exists(responseFile))) {
           if (result.exit_code === 0 && (await fs.stat(responseFile)).size > maxInline) {
-            return {ok: true, saved_as: responseFile, output_path: request.output_path ?? null,
-              detail: 'Full structured response saved. Use score_file to reuse the saved score.'}
+            return {ok: true, saved_as: responseFile, [artifactField]: request[artifactField] ?? null,
+              detail: gen2 ? 'Full structured response saved in the protected workspace.'
+                : 'Full structured response saved. Use score_file to reuse the saved score.'}
           }
-          return {...await loadJson(g, responseFile), saved_as: responseFile}
+          const {data} = await loadJson(g, responseFile)
+          return {...data, saved_as: responseFile}
         }
         return JSON.parse(result.stdout)
       })
     },
   })
+
+  if (!includeHandoff) return
 
   tool({
     name: 'flow_handoff',
@@ -161,7 +275,7 @@ export function registerFlowTools({config, tool, grant, serial, addressed, exist
       const duration = beat ? beat.frames / beat.sample_rate_hz : duration_sec
       let audio
       if (args.preview_receipt) {
-        const report = await loadJson(g, args.preview_receipt)
+        const {data: report} = await loadJson(g, args.preview_receipt)
         audio = (report.result ?? report).audio
         if (!audio || audio.start_sec !== 0 || (beat && audio.beat_sha256 !== beat.sha256) ||
             !Number.isFinite(duration) || Math.abs(audio.frames / audio.sample_rate_hz - duration) > 1 / audio.sample_rate_hz) {

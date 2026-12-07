@@ -1,4 +1,6 @@
 - insert:
+    - id: flow-score-shared
+      name: dsh-flow-score-preset/shared
     - id: preset-flow-score-production
       name: '@deepseek-ai/dsh-agent-preset'
       config:

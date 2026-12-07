@@ -40,18 +40,54 @@ async function serial(id,action){
 }
 async function writeNew(file,value){await fs.writeFile(file,JSON.stringify(value,null,2)+'\n',{flag:'wx'})}
 
-export function apply(ctx,config={}){
+function localRuntimePath(value,field){
+ if(typeof value!=='string'||!path.isAbsolute(value)||(process.platform==='win32'&&!/^[a-z]:[\\/]/i.test(value)))
+  throw Error(`Flow Score runtime.json needs an absolute local ${field}`)
+ return spelling(value)
+}
+
+async function flowRuntime(config,storage){
+ let local
+ if(config.flowExecutable==null||config.mumbleExecutable==null){
+  const file=path.join(storage,'runtime.json')
+  const contents=await fs.readFile(file,'utf8').catch(error=>{if(error.code!=='ENOENT')throw error})
+  if(contents!==undefined){
+   try{local=JSON.parse(contents.replace(/^\uFEFF/,''))}catch{throw Error(`Invalid JSON in Flow Score runtime file: ${file}`)}
+   if(!local||typeof local!=='object'||Array.isArray(local))throw Error(`Expected a JSON object in Flow Score runtime file: ${file}`)
+  }
+ }
+ return {
+  flowExecutable:config.flowExecutable??(local?localRuntimePath(local.flowExecutable,'flowExecutable'):process.env.FLOW_SCORE_EXECUTABLE),
+  mumbleExecutable:config.mumbleExecutable??(local?.mumbleExecutable===undefined
+   ?process.env.FLOW_SCORE_MUMBLE_EXECUTABLE:localRuntimePath(local.mumbleExecutable,'mumbleExecutable')),
+ }
+}
+
+export function apply(ctx,config={}){installWorkspace(ctx,config)}
+
+export function installWorkspace(ctx,config,{shared=false}={}){
  const storage=path.resolve(config.storageRoot??path.join(home(),'flow-score-production'))
  const role=config.role??'parent'
- const python=path.resolve(config.python??path.join(os.homedir(),'AppData/Roaming/uv/tools/flstudio-cli/Scripts/python.exe'))
- const token=`${storage}:${role}`
+ const defaultCli=path.join(os.homedir(),'AppData/Roaming/uv/tools/flstudio-cli')
+ const python=path.resolve(config.python??path.join(defaultCli,'Scripts','python.exe'))
+ const token=`${storage}:${role}:${shared?'shared':'scoped'}`
  const active=new Set()
+ let canonicalControls
+
+ async function controlsContain(file){
+  if(!shared)return false
+  canonicalControls??=Promise.all([storage,home(),path.join(os.homedir(),'.dsh'),path.join(os.homedir(),'.codex'),
+   path.join(os.homedir(),'.flow-score'),defaultCli].map(canonical))
+  const folded=norm(file)
+  return (await canonicalControls).some(root=>within(folded,norm(root)))
+ }
 
  async function grant(agent){
   if(!agent?.session)throw Error('An actual Agent Session is required')
   const id=agent.session.id,cacheKey=`${token}:${id}`
   if(states.has(cacheKey))return states.get(cacheKey)
   const header=agent.session.header,workspace=await canonical(header.cwd)
+  if(await controlsContain(workspace))throw Error('Select a project workspace outside the Host and CLI configuration directories')
   const owner=key(id),control=path.join(storage,'sessions',owner),file=path.join(control,'grant.json')
   await fs.mkdir(control,{recursive:true})
   let value
@@ -80,7 +116,7 @@ export function apply(ctx,config={}){
    throw Error('Stored grant identity does not match this Session; no fallback to broader permissions')
   // A configured parent may acquire this newly authorized read capability on
   // recomposition; write boundaries and the original grant identity stay intact.
-  if(role==='parent'&&config.libraryCatalog&&!value.libraryCatalog){
+  if(!shared&&role==='parent'&&config.libraryCatalog&&!value.libraryCatalog){
    value.libraryCatalog=await canonical(config.libraryCatalog)
    value.libraryReadRoots=await Promise.all((config.libraryReadRoots??[]).map(canonical))
    await fs.writeFile(file,JSON.stringify(value,null,2)+'\n')
@@ -97,8 +133,10 @@ export function apply(ctx,config={}){
  async function addressed(g,value,write=false){
   const lexical=path.isAbsolute(spelling(value))?path.resolve(value):path.resolve(g.root,value)
   const file=await canonical(lexical)
+  const folded=norm(file)
+  if(await controlsContain(file)||shared&&g.libraryCatalog&&folded===norm(g.libraryCatalog))
+   throw Error('Host, CLI and library configuration files are outside the Flow Score project scope')
   if(write){
-   const folded=norm(file)
    if(!within(folded,norm(g.root))||folded===norm(g.root)||within(folded,norm(path.join(g.root,'inputs')))
       ||within(folded,norm(path.join(g.root,'agents'))))throw Error('fl_workspace_boundary: only this task output tree is writable')
    for(let part=lexical;within(norm(part),norm(g.root));part=path.dirname(part)){
@@ -108,11 +146,12 @@ export function apply(ctx,config={}){
    const info=await exists(file)
    if(info?.isFile()&&info.nlink>1)throw Error('A multi-link artifact must be imported as an independent copy')
   }else{
-   const readable=[g.root,g.workspace,...(g.parentRoot?[g.parentRoot]:[]),...(g.libraryReadRoots??[]),
-    path.join(os.homedir(),'.codex/skills'),path.join(os.homedir(),'.dsh/skills'),
-    ...['ProgramFiles','ProgramW6432','ProgramFiles(x86)'].filter(k=>process.env[k]).map(k=>path.join(process.env[k],'Image-Line'))]
-   if(!readable.some(root=>within(norm(file),norm(root)))||within(norm(file),norm(storage)))throw Error('Read is outside this task/project and approved FL/Skill roots')
-   const managed=path.relative(g.workspace,file).split(path.sep).some(part=>part.toLowerCase()==='.fl-autonomy'),folded=norm(file)
+   const readable=[g.root,g.workspace,...(g.parentRoot?[g.parentRoot]:[])]
+   if(!shared)readable.push(...(g.libraryReadRoots??[]),path.join(os.homedir(),'.codex/skills'),path.join(os.homedir(),'.dsh/skills'),
+    ...['ProgramFiles','ProgramW6432','ProgramFiles(x86)'].filter(k=>process.env[k]).map(k=>path.join(process.env[k],'Image-Line')))
+   if(!readable.some(root=>within(folded,norm(root)))||within(folded,norm(storage)))
+    throw Error(shared?'Read is outside this Flow Score task/project':'Read is outside this task/project and approved FL/Skill roots')
+   const managed=path.relative(g.workspace,file).split(path.sep).some(part=>part.toLowerCase()==='.fl-autonomy')
    if(managed&&!within(folded,norm(g.root))){
     const parentInput=g.parentRoot&&within(folded,norm(g.parentRoot))
       &&!within(folded,norm(path.join(g.parentRoot,'agents')))
@@ -293,12 +332,28 @@ export function apply(ctx,config={}){
   return serial(g.sessionId,()=>executeCli(g,args.args,exec,{agentView:true}))
  }
  function tool(definition){ctx.tools.register({...definition,output:{schema:{type:'object',additionalProperties:true},render:(_a,value)=>text(value)},
-  execute:async(args,exec)=>{try{return await definition.execute(args,exec)}catch(error){return fail('fl_workspace_policy',error)}}})}
- tool({name:'workspace_files',description:'Protected FL task files. status gives your root. Originals are read/import only; write JSON/text, version/restore/trash task files. External export requests user approval. No permanent deletion or code execution.',
+  execute:async(args,exec)=>{
+   let scope
+   try{
+    if(shared)scope={task_root:(await grant(exec.agent)).root,mode:mode(exec.agent)}
+    const result=await definition.execute(args,exec)
+    return shared?{...result,...scope}:result
+   }catch(error){
+    if(!shared)return fail('fl_workspace_policy',error)
+    return {status:'rejected',reason_code:'flow_workspace_policy',error:String(error?.message??error),...scope}
+   }
+  }})}
+
+ if(!shared){
+  tool({name:'workspace_files',description:'Protected FL task files. status gives your root. Originals are read/import only; write JSON/text, version/restore/trash task files. External export requests user approval. No permanent deletion or code execution.',
   parameters:{type:'object',additionalProperties:false,properties:{action:{enum:['status','read','list','write','import','history','restore','trash','export']},path:{type:'string'},text:{type:'string'},source:{type:'string'},asset_id:{type:'string',description:'Import this selected ID from the Host-configured read-only library; omit source.'},name:{type:'string'},version:{type:'string'},destination:{type:'string'}},required:['action']},execute:files})
- tool({name:'flstudio',description:'Run reviewed saved-project FL CLI commands in your protected task workspace. args is an array such as ["project","snapshot","--input","absolute.flp","--focus","channels"]. Use workspace_files for JSON requests and source imports. Outputs must stay in this task; no shell, live API, arbitrary GUI, installation or process overrides.',
+  tool({name:'flstudio',description:'Run reviewed saved-project FL CLI commands in your protected task workspace. args is an array such as ["project","snapshot","--input","absolute.flp","--focus","channels"]. Use workspace_files for JSON requests and source imports. Outputs must stay in this task; no shell, live API, arbitrary GUI, installation or process overrides.',
   parameters:{type:'object',additionalProperties:false,properties:{args:{type:'array',items:{type:'string'},minItems:1,maxItems:100}},required:['args']},timeoutMs:310000,execute:cli})
- registerFlowTools({config,tool,grant,serial,addressed,exists,mode,taskRoot,runProcess,digest})
+ }
+ registerFlowTools({resolveRuntime:()=>flowRuntime(config,storage),tool,grant,serial,addressed,exists,mode,taskRoot,runProcess,
+  includeHandoff:!shared})
+ ctx.on('dispose',()=>{for(const stop of active)stop()})
+ if(shared)return
 
  // This provider error is settled before the native executor receives any call.
  const malformedInputRetryTurn = new WeakMap()
@@ -315,5 +370,4 @@ export function apply(ctx,config={}){
   return {kind: 'retry'}
  })
  ctx.on('agent/created',async({agent})=>{await grant(agent)})
- ctx.on('dispose',()=>{for(const stop of active)stop()})
 }
