@@ -1,0 +1,430 @@
+"""Measure dry vocal timing and pitch and make same-beat, loudness-matched comparisons."""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+from fractions import Fraction
+import hashlib
+import io
+import json
+import math
+from pathlib import Path
+import re
+import shutil
+import subprocess
+
+import librosa
+import numpy as np
+import soundfile as sf
+
+from verify_release import digest
+
+
+ROUTES = ("humming", "design")
+MAX_DIFFERENCE_LU = 0.15
+MATCH_PRECISION_LU = 0.05
+PEAK_CEILING_DBTP = -0.05
+HOP_MS = 10
+MARGIN_MS = 150
+RMS_FLOOR_DBFS = -60
+RMS_RELATIVE_DB = -32
+PYIN_OPTIONS = {
+    "fmin": 55.0, "fmax": 1760.0, "n_thresholds": 100,
+    "beta_parameters": (2, 18), "boltzmann_parameter": 2,
+    "resolution": 0.1, "max_transition_rate": 35.92,
+    "switch_prob": 0.01, "no_trough_prob": 0.01,
+    "center": True, "pad_mode": "constant",
+}
+
+
+def require(condition: bool, message: str) -> None:
+    if not condition:
+        raise ValueError(message)
+
+
+def read_json(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@dataclass(frozen=True)
+class Audio:
+    path: Path
+    rate: int
+    pcm: np.ndarray
+    sha256: str
+    subtype: str
+
+    @classmethod
+    def read(cls, path: Path) -> Audio:
+        raw = path.read_bytes()
+        with sf.SoundFile(io.BytesIO(raw)) as wave:
+            pcm = wave.read(dtype="float64", always_2d=True)
+            rate, subtype = wave.samplerate, wave.subtype
+            require(wave.format in ("WAV", "WAVEX"), f"Expected WAV audio in {path}")
+        require(pcm.size > 0 and np.isfinite(pcm).all() and np.any(pcm), f"Empty, silent or non-finite WAV: {path}")
+        return cls(path, rate, pcm, hashlib.sha256(raw).hexdigest(), subtype)
+
+    def describe(self) -> dict:
+        frames, channels = self.pcm.shape
+        return {"path": str(self.path), "sha256": self.sha256, "sample_rate_hz": self.rate,
+                "frames": frames, "channels": channels, "subtype": self.subtype, "start_sample": 0}
+
+
+@dataclass(frozen=True)
+class Pair:
+    plan: dict
+    plan_sha256: str
+    formant: Audio
+    soulx: Audio
+    formant_receipt_path: Path
+    soulx_receipt_path: Path
+    soulx_frame_ms: float
+    soulx_compiled: list[dict]
+
+
+def load_pair(creative: Path, renders: Path, route: str, beat: Audio, expected_revision: str) -> Pair:
+    source = creative / route
+    plan_envelope = read_json(source / "combined-score.plan.json")
+    plan, plan_sha = plan_envelope["plan"], plan_envelope["plan_sha256"]
+    continuation = read_json(source / "continuation.json")
+    revision = digest(continuation["document"])
+    require(revision == expected_revision == continuation["document_sha256"] == plan["revision_sha256"]
+            == plan_envelope["revision_sha256"] and continuation["status"] == "eligible",
+            f"{route} score plan is not from the verified continuation revision")
+    require(plan["mode"] == "score" and plan_sha == digest(plan), f"{route} score plan does not match its hash")
+    beat_meta = beat.describe()
+    clock = plan["clock"]
+    attached_beat = clock["beat"]
+    require(all(beat_meta[key] == attached_beat[key] for key in ("sha256", "frames", "channels", "sample_rate_hz"))
+            and clock == continuation["document"]["clock"] and clock["sample_rate_hz"] == beat.rate
+            and plan["duration_samples"] == len(beat.pcm) and 0 <= clock["downbeat_sample"] < len(beat.pcm),
+            f"{route} score and beat disagree on the source sample clock")
+
+    formant_path = source / "combined-score.render.json"
+    soulx_path = renders / route / "soulx.render.json"
+    formant = Audio.read(source / "combined-score.wav")
+    soulx = Audio.read(renders / route / "soulx.wav")
+    native = read_json(soulx_path)
+    for audio, receipt, receipt_path, backend in ((formant, read_json(formant_path), formant_path, "formant"),
+                                                   (soulx, native, soulx_path, "soulx-singer")):
+        expected = {"plan_sha256": plan_sha, "revision_sha256": revision, "mode": "score", "backend": backend}
+        require(all(receipt[key] == value for key, value in expected.items()), f"Wrong plan or backend in {receipt_path}")
+        audio_meta = audio.describe()
+        fields = ("sha256", "frames", "channels", "sample_rate_hz", "start_sample", "subtype")
+        require(all(audio_meta[key] == receipt["audio"][key] for key in fields)
+                and receipt["audio"]["beat_sha256"] == beat.sha256
+                and audio.rate == beat.rate and audio.pcm.shape == (len(beat.pcm), 1),
+                f"Wrong WAV bytes, mono layout or sample clock in {receipt_path}")
+    require(soulx.sha256 != formant.sha256, f"{route} dry sources are byte-identical")
+    frame_ms = validate_native(native, note_specs(plan), soulx.rate)
+    return Pair(plan, plan_sha, formant, soulx, formant_path, soulx_path, frame_ms, native["compiled"])
+
+
+def validate_native(receipt: dict, notes: list[dict], rate: int) -> float:
+    execution = receipt["execution"]
+    native_rate, native_hop = execution["native_sample_rate_hz"], execution["native_hop_samples"]
+    frame_ms = Fraction(1000 * native_hop, native_rate)
+    require(frame_ms == receipt["supported"]["note_frame_ms"] == 20, "Unexpected native SoulX frame clock")
+    for note, requested, compiled, conditioned in zip(notes, receipt["requested"], receipt["compiled"],
+                                                       execution["input_notes"], strict=True):
+        keys = ("note_id", "unit_id", "syllable_id", "midi_pitch")
+        start, end = note["start_sample"], note["end_sample"]
+        exact_start = Fraction(start * native_rate, rate * native_hop)
+        exact_end = Fraction(end * native_rate, rate * native_hop)
+        first, last = round(exact_start), round(exact_end)
+        require(all(requested[key] == compiled[key] == note[key] for key in keys)
+                and (requested["start_sample"], requested["end_sample"]) == (start, end)
+                and (compiled["start_frame"], compiled["end_frame"]) == (first, last)
+                and math.isclose(compiled["start_rounding_ms"], float((first - exact_start) * frame_ms), abs_tol=1e-9)
+                and math.isclose(compiled["end_rounding_ms"], float((last - exact_end) * frame_ms), abs_tol=1e-9)
+                and (conditioned["id"], conditioned["midi_pitch"]) == (note["note_id"], note["midi_pitch"])
+                and conditioned["frames"] == conditioned["matching_frames"] == last - first,
+                f"SoulX native request or worker conditioning differs from the score for {note['note_id']}")
+    return float(frame_ms)
+
+
+@dataclass(frozen=True)
+class Level:
+    integrated_lufs: float
+    true_peak_dbtp: float
+
+    def describe(self) -> dict:
+        return {"integrated_lufs": self.integrated_lufs, "true_peak_dbtp": self.true_peak_dbtp}
+
+
+def ffmpeg_run(executable: str, *args: str, stdin: bytes | None = None) -> subprocess.CompletedProcess:
+    result = subprocess.run([executable, *args], input=stdin, capture_output=True, timeout=30,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if result.returncode:
+        raise ValueError(result.stderr.decode(errors="replace").strip())
+    return result
+
+
+def measure_level(executable: str, rate: int, audio: np.ndarray | Path) -> Level:
+    if isinstance(audio, Path):
+        args, payload = ["-i", str(audio)], None
+    else:
+        args = ["-f", "f32le", "-ar", str(rate), "-ac", "2", "-i", "pipe:0"]
+        payload = audio.astype("<f4").tobytes()
+    result = ffmpeg_run(executable, "-hide_banner", "-nostats", "-loglevel", "info", *args,
+                        "-af", "loudnorm=print_format=json", "-f", "null", "-", stdin=payload)
+    stderr = result.stderr.decode(errors="replace")
+    report = re.search(r'\{\s*"input_i"\s*:\s*"[^"]+"[^}]*\}', stderr)
+    require(report is not None, "FFmpeg did not report EBU R128 input measurements")
+    values = json.loads(report.group())
+    lufs, true_peak = float(values["input_i"]), float(values["input_tp"])
+    require(math.isfinite(lufs) and math.isfinite(true_peak), "FFmpeg returned non-finite audio measurements")
+    return Level(lufs, true_peak)
+
+
+def match_mix_levels(executable: str, beat: Audio, stereo_beat: np.ndarray, dry: tuple[Audio, Audio],
+                     beat_level: Level) -> tuple[float, list[tuple[float, Level]], list[tuple[float, Level]]]:
+    def mixed_level(voice: Audio, gain: float) -> Level:
+        return measure_level(executable, beat.rate, stereo_beat + voice.pcm * gain)
+
+    def peak_safe(voice: Audio, upper: float, upper_level: Level) -> tuple[float, Level]:
+        if upper_level.true_peak_dbtp <= PEAK_CEILING_DBTP:
+            return upper, upper_level
+        lower, safe = 0.0, beat_level
+        for _ in range(12):
+            gain = (lower + upper) / 2
+            level = mixed_level(voice, gain)
+            if level.true_peak_dbtp <= PEAK_CEILING_DBTP:
+                lower, safe = gain, level
+            else:
+                upper = gain
+        require(lower > 0, f"No peak-safe vocal gain found against the unity beat for {voice.path}")
+        return lower, safe
+
+    unity = [(1.0, mixed_level(voice, 1.0)) for voice in dry]
+    safe_unity = [peak_safe(voice, gain, level) for voice, (gain, level) in zip(dry, unity, strict=True)]
+    desired = max(level.integrated_lufs for _, level in safe_unity)
+    caps = safe_unity.copy()
+    for index, (voice, (_, level)) in enumerate(zip(dry, safe_unity, strict=True)):
+        if level.integrated_lufs >= desired - MATCH_PRECISION_LU:
+            continue
+        # Compute the first sample whose linear mix would reach full scale, then measure true peak.
+        active = voice.pcm[:, 0] != 0
+        vocal = voice.pcm[active]
+        gain_bound = float(np.min((1 - np.sign(vocal) * stereo_beat[active]) / np.abs(vocal)))
+        cap = peak_safe(voice, gain_bound, mixed_level(voice, gain_bound))
+        if cap[1].integrated_lufs > level.integrated_lufs:
+            caps[index] = cap
+
+    target = min(desired, *(level.integrated_lufs for _, level in caps))
+    matched = safe_unity.copy()
+    for index, (voice, (_, level), cap) in enumerate(zip(dry, safe_unity, caps, strict=True)):
+        if abs(level.integrated_lufs - target) <= MATCH_PRECISION_LU:
+            continue
+        high, cap_level = cap
+        if abs(cap_level.integrated_lufs - target) <= MATCH_PRECISION_LU:
+            matched[index] = cap
+            continue
+        require(beat_level.integrated_lufs < target,
+                f"The quieter mix target {target:.2f} LUFS falls at or below the unity beat for {voice.path}")
+        low = 0.0
+        for _ in range(18):
+            gain = (low + high) / 2
+            level = mixed_level(voice, gain)
+            error = level.integrated_lufs - target
+            if abs(error) <= MATCH_PRECISION_LU and level.true_peak_dbtp <= PEAK_CEILING_DBTP:
+                matched[index] = gain, level
+                break
+            if error > 0 or level.true_peak_dbtp > PEAK_CEILING_DBTP:
+                high = gain
+            else:
+                low = gain
+    delta = abs(matched[0][1].integrated_lufs - matched[1][1].integrated_lufs)
+    require(delta <= MAX_DIFFERENCE_LU, f"Vocal attenuation against the unity beat left a {delta:.2f} LU mismatch")
+    return target, unity, matched
+
+
+def sustained_ranges(mask: np.ndarray, edges: np.ndarray, minimum_frames: int, bridge_one_frame: bool) -> list:
+    active = mask.copy()
+    if bridge_one_frame:
+        active[1:-1] |= mask[:-2] & mask[2:]
+    changes = np.flatnonzero(np.diff(active, prepend=False, append=False))
+    return [(int(edges[start]), int(edges[end])) for start, end in zip(changes[::2], changes[1::2], strict=True)
+            if np.count_nonzero(mask[start:end]) >= minimum_frames]
+
+
+def timing(ranges: list, footprint: tuple[int, int], search: tuple[int, int], rate: int) -> dict:
+    start, end = footprint
+    lower, upper = search
+    candidates = [(first, last) for first, last in ranges if first < upper and last > lower]
+    overlapping = [(first, last) for first, last in candidates if first < end and last > start]
+    edges = {"start": None, "end": None}
+    reasons = dict.fromkeys(edges, "no_sustained_activity_overlapping_score_note")
+    if overlapping:
+        first, last = overlapping[0][0], overlapping[-1][1]
+        for key, edge, beyond, separated in (("start", first, first <= lower, candidates[0][0] < first),
+                                             ("end", last, last >= upper, candidates[-1][1] > last)):
+            if beyond:
+                reasons[key] = "activity_extends_to_search_boundary"
+            elif separated:
+                reasons[key] = "disconnected_activity_in_search_margin"
+            else:
+                edges[key], reasons[key] = edge, "estimated"
+    signed = {key: None if edge is None else round((edge - reference) * 1000 / rate, 3)
+              for (key, edge), reference in zip(edges.items(), footprint, strict=True)}
+    return {"start_sample": edges["start"], "end_sample": edges["end"], "signed_error_ms": signed,
+            "status": reasons, "candidate_active_ranges_samples": candidates}
+
+
+def note_specs(plan: dict) -> list[dict]:
+    notes = [pitch | {"syllable_id": unit["syllable_id"], "unit_id": unit["id"]}
+             for unit in plan["units"] for pitch in unit["pitches"]]
+    previous_end = 0
+    seen = set()
+    for note in notes:
+        start, end = note["start_sample"], note["end_sample"]
+        hz = 440 * 2 ** ((note["midi_pitch"] - 69) / 12)
+        require(previous_end <= start < end <= plan["duration_samples"] and note["note_id"] not in seen
+                and math.isclose(hz, note["hz"], rel_tol=1e-12), "Invalid score pitch or monophonic note footprint")
+        previous_end = end
+        seen.add(note["note_id"])
+    require(bool(notes), "No score notes to measure")
+    return notes
+
+
+def inspect_notes(audio: Audio, notes: list[dict]) -> tuple[dict, list[dict]]:
+    signal = audio.pcm[:, 0]
+    rate = audio.rate
+    hop, frame = round(rate * HOP_MS / 1000), round(rate * 2048 / 48000)
+    margin = round(rate * MARGIN_MS / 1000)
+    f0, voiced, _ = librosa.pyin(signal, sr=rate, frame_length=frame, hop_length=hop, **PYIN_OPTIONS)
+    centers = np.arange(len(f0)) * hop
+    valid = centers < len(signal)
+    centers, f0, voiced = centers[valid], f0[valid], voiced[valid]
+    edges = np.concatenate(([0], (centers[:-1] + centers[1:]) // 2, [len(signal)]))
+    energy = np.concatenate(([0.0], np.cumsum(signal ** 2)))
+    rms = np.sqrt(np.diff(energy[edges]) / np.diff(edges))
+    level = max(10 ** (RMS_FLOOR_DBFS / 20), float(rms.max()) * 10 ** (RMS_RELATIVE_DB / 20))
+    active = rms >= level
+    voiced &= np.isfinite(f0) & active
+    activity_ranges = sustained_ranges(active, edges, minimum_frames=2, bridge_one_frame=True)
+    voiced_ranges = sustained_ranges(voiced, edges, minimum_frames=3, bridge_one_frame=False)
+    measured = []
+    for index, note in enumerate(notes):
+        start, end = note["start_sample"], note["end_sample"]
+        left_gap_limit = (notes[index - 1]["end_sample"] + start) // 2 if index else 0
+        right_gap_limit = (end + notes[index + 1]["start_sample"]) // 2 if index + 1 < len(notes) else len(signal)
+        footprint = start, end
+        search = max(left_gap_limit, start - margin), min(right_gap_limit, end + margin)
+        inside = (centers >= start) & (centers < end)
+        frequencies = f0[inside & voiced]
+        cents = 1200 * np.log2(frequencies / note["hz"])
+        measured.append({
+            "boundary_search_samples": search,
+            "acoustic_activity": timing(activity_ranges, footprint, search, rate),
+            "stable_voicing": timing(voiced_ranges, footprint, search, rate),
+            "f0": {"voiced_frames": len(frequencies), "footprint_frames": int(np.count_nonzero(inside)),
+                   "median_hz": round(float(np.median(frequencies)), 3) if len(frequencies) >= 3 else None,
+                   "median_error_cents": round(float(np.median(cents)), 2) if len(cents) >= 3 else None,
+                   "status": "estimated" if len(cents) >= 3 else "fewer_than_three_voiced_frames"},
+        })
+    return {"rms_threshold_linear": level, "rms_threshold_dbfs": round(20 * math.log10(level), 2),
+            "pyin": PYIN_OPTIONS | {"sr": rate, "hop_length": hop, "frame_length": frame, "fill_na": "NaN"}}, measured
+
+
+def save_comparison(executable: str, directory: Path, beat: Audio, stereo_beat: np.ndarray, beat_level: Level,
+                    pair: Pair) -> dict:
+    dry = pair.formant, pair.soulx
+    target, unity, matched = match_mix_levels(executable, beat, stereo_beat, dry, beat_level)
+    variants, analyses = {}, []
+    notes = note_specs(pair.plan)
+    directory.mkdir()
+    for label, voice, (gain, _), (_, unity_level) in zip(("A-formant", "B-soulx"), dry, matched, unity, strict=True):
+        path = directory / f"{label}.wav"
+        expected = stereo_beat + voice.pcm * gain
+        sf.write(path, expected, beat.rate, subtype="PCM_24")
+        delivered = Audio.read(path)
+        require(delivered.rate == beat.rate and delivered.pcm.shape == expected.shape and delivered.subtype == "PCM_24",
+                f"Comparison WAV does not retain the beat's sample clock: {path}")
+        residual = float(np.max(np.abs(delivered.pcm - expected)))
+        require(residual <= 2 ** -23, f"Comparison WAV altered or clipped the original samples: {path}")
+        level = measure_level(executable, beat.rate, path)
+        require(level.true_peak_dbtp <= 0, f"Comparison WAV exceeds 0 dBTP: {path}")
+        settings, analysis = inspect_notes(voice, notes)
+        analyses.append(analysis)
+        variants[label] = {"mix": delivered.describe() | level.describe(), "dry": voice.describe(),
+                           "vocal_gain_linear": gain, "vocal_gain_db": round(20 * math.log10(gain), 4),
+                           "unity_mix_level": unity_level.describe(), "max_mix_pcm_residual": residual,
+                           "acoustic_analysis": settings}
+    a, b = (variant["mix"]["integrated_lufs"] for variant in variants.values())
+    delta = round(abs(a - b), 4)
+    require(delta <= MAX_DIFFERENCE_LU, f"Reopened stereo WAVs differ by {delta} LU in {directory}")
+    return {"plan_sha256": pair.plan_sha256, "revision_sha256": pair.plan["revision_sha256"],
+            "score_clock": pair.plan["clock"], "target_integrated_lufs": target, "difference_lu": delta,
+            "variants": variants, "formant_render_receipt": str(pair.formant_receipt_path),
+            "soulx_render_receipt": str(pair.soulx_receipt_path), "soulx_native_frame_ms": pair.soulx_frame_ms,
+            "soulx_native_compiled": pair.soulx_compiled,
+            "notes": [note | {"A-formant": a, "B-soulx": b} for note, a, b in zip(notes, *analyses, strict=True)]}
+
+
+def verify(creative: Path, renders: Path, output: Path, executable: str) -> dict:
+    reference = read_json(creative / "verification.json")
+    beat = Audio.read(creative / "beat.wav")
+    require(beat.pcm.shape[1] in (1, 2) and beat.rate == reference["sample_rate_hz"]
+            and len(beat.pcm) == reference["frames"], "Beat WAV does not match the creative fixture")
+    pairs = {route: load_pair(creative, renders, route, beat, reference[route]["final_document_sha256"]) for route in ROUTES}
+    stereo_beat = np.repeat(beat.pcm, 2, axis=1) if beat.pcm.shape[1] == 1 else beat.pcm
+    beat_level = measure_level(executable, beat.rate, stereo_beat)
+    require(beat_level.true_peak_dbtp <= PEAK_CEILING_DBTP, "The source beat alone exceeds the unity-gain peak ceiling")
+    version = ffmpeg_run(executable, "-version").stdout.decode(errors="replace").splitlines()[0]
+    report = {
+        "reference": "Score-mode plans of the two creative continuations",
+        "beat": beat.describe() | beat_level.describe() | {"gain_linear": 1.0},
+        "level_analysis": {"ffmpeg_version": version, "filter": "loudnorm=print_format=json",
+                           "metrics": "EBU R128 input_i and input_tp on the saved PCM-24 stereo mixes",
+                           "target": "Louder peak-safe mix at unity vocal gain when both voices have headroom",
+                           "max_difference_lu": MAX_DIFFERENCE_LU,
+                           "gain_search_peak_ceiling_dbtp": PEAK_CEILING_DBTP,
+                           "mix": "Unity beat plus scaled mono vocal in both stereo channels, sample for sample"},
+        "note_analysis": {
+            "librosa_version": librosa.__version__, "hop_ms": HOP_MS, "boundary_search_extension_ms": MARGIN_MS,
+            "boundary_search": "Search stops at neighboring gap midpoints or the file bounds",
+            "activity": f"RMS close to {HOP_MS} ms per frame, gate max({RMS_FLOOR_DBFS} dBFS, peak RMS {RMS_RELATIVE_DB} dB). "
+                        "At least two active frames; bridge one inactive frame",
+            "stable_voicing": "At least three consecutive energy-gated pYIN voiced frames",
+            "f0": "Median of all energy-gated pYIN voiced frames centered inside the score note, with at least three frames",
+            "boundary_resolution": "RMS and voicing estimates use hop-bin edges. pYIN sees a longer centered window",
+            "boundary_limits": "Consonants, continuous voicing and overlapping tails can make boundaries ambiguous. "
+                               "Censored or ambiguous edges are null. These measurements need listening or labels for syllable timing.",
+        },
+        "listening_review": "pending",
+    }
+    output.mkdir(parents=True, exist_ok=False)
+    report["comparisons"] = {route: save_comparison(executable, output / route, beat, stereo_beat, beat_level, pair)
+                             for route, pair in pairs.items()}
+    with (output / "verification.json").open("x", encoding="utf-8") as stream:
+        json.dump(report, stream, indent=2, ensure_ascii=False, allow_nan=False)
+        stream.write("\n")
+    return report
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--creative", required=True, type=Path)
+    parser.add_argument("--renders", required=True, type=Path)
+    parser.add_argument("--output-dir", required=True, type=Path, help="New directory for four WAVs and verification.json")
+    parser.add_argument("--ffmpeg", default="ffmpeg")
+    args = parser.parse_args()
+    executable = shutil.which(args.ffmpeg)
+    if executable is None:
+        parser.error(f"FFmpeg executable not found: {args.ffmpeg}")
+    creative, renders, output = (path.resolve() for path in (args.creative, args.renders, args.output_dir))
+    if output.exists() or output.is_relative_to(creative) or output.is_relative_to(renders):
+        parser.error("Choose a new output directory outside the input directories")
+    try:
+        report = verify(creative, renders, output, executable)
+    except (KeyError, OSError, RuntimeError, ValueError) as exc:
+        parser.exit(1, f"Comparison failed: {exc}\n")
+    for route, comparison in report["comparisons"].items():
+        print(f"{route}: {comparison['difference_lu']:.2f} LU A/B difference at {comparison['target_integrated_lufs']:.2f} LUFS target")
+    print(output / "verification.json")
+
+
+if __name__ == "__main__":
+    main()

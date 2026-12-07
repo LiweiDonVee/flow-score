@@ -52,6 +52,45 @@ def load_reference(source, name, processor, ffmpeg):
                        "excerpt_sec": [start, stop], "conditioning_frames": condition["mel2note"].shape[-1]}
 
 
+def check_note_frames(target, segment, phone_ids, preserve_note_frames=False):
+    receipts = []
+    for note in segment["notes"]:
+        start = note["start_frame"] - segment["start_frame"]
+        end = note["end_frame"] - segment["start_frame"]
+        mapping = target["mel2note"][0, start:end]
+        pitch = note["midi_pitch"]
+        matches = target["note_pitch"][0, mapping] == pitch
+        frame_count = mapping.numel()
+        matched = int(matches.sum().item())
+        row = {"id": note["id"], "midi_pitch": pitch, "frames": frame_count, "matching_frames": matched}
+        if preserve_note_frames:
+            expected_type = 3 if note["continuation"] else 2
+            typed = target["note_type"][0, mapping] == expected_type
+            padding = mapping == 0
+            if not frame_count or frame_count != end - start or ((~padding) & ~(matches & typed)).any().item():
+                raise ValueError(f"Note {note['id']} has conflicting SoulX-Singer conditioning frames")
+            count = int(padding.sum().item())
+            if count:
+                # The upstream processor repeats complete English phone groups. A
+                # remainder inside a note can point at PAD (MIDI 0). Extend that
+                # note's existing vowel, leaving all mapped phones and rests alone.
+                vowels = [phone_ids["en_" + phone] for phone in note["phonemes"] if phone[-1] in "012"]
+                if len(vowels) != 1:
+                    raise ValueError(f"Note {note['id']} needs one vowel to fill its unassigned conditioning frames")
+                nucleus = mapping[matches & typed & (target["phoneme"][0, mapping] == vowels[0])]
+                if not nucleus.numel():
+                    raise ValueError(f"Note {note['id']} has no mapped vowel in its own conditioning window")
+                mapping[padding] = nucleus[-1]
+            actual = (target["note_pitch"][0, mapping] == pitch) & (target["note_type"][0, mapping] == expected_type)
+            if not actual.all().item():
+                raise ValueError(f"Note {note['id']} could not retain its MIDI pitch on every conditioning frame")
+            row.update(matching_frames=frame_count, matching_frames_before_padding=matched, padding_frames_filled=count)
+        elif not frame_count or matched < .8 * frame_count:
+            raise ValueError(f"Note {note['id']} lost too many MIDI conditioning frames")
+        receipts.append(row)
+    return receipts
+
+
 def run(payload):
     import numpy as np
     import soundfile as sf
@@ -90,14 +129,7 @@ def run(payload):
         target = processor.process(make_metadata(segment), None)
         if target["f0"] is not None or target["mel2note"].shape[-1] != stop-start:
             raise RuntimeError("SoulX-Singer rejected the compiled frame clock")
-        pitches = target["note_pitch"].gather(1, target["mel2note"]).view(-1).cpu().numpy()
-        for note in segment["notes"]:
-            part = pitches[note["start_frame"]-start:note["end_frame"]-start]
-            matched = int(np.count_nonzero(part == note["midi_pitch"]))
-            if not len(part) or matched < .8*len(part):
-                raise ValueError(f"Note {note['id']} lost too many MIDI conditioning frames")
-            all_notes.append({"id": note["id"], "midi_pitch": note["midi_pitch"], "frames": len(part),
-                              "matching_frames": matched})
+        all_notes.extend(check_note_frames(target, segment, processor.phone2idx, payload.get("preserve_note_frames", False)))
         with torch.inference_mode():
             rendered = model.infer({"prompt": prompt, "target": target}, auto_shift=False, pitch_shift=0,
                                    n_steps=payload["steps"], cfg=payload["cfg"], control="score",

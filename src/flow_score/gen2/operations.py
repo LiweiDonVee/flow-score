@@ -17,7 +17,8 @@ from .document import (
     Alignment, Alternative, FlowTarget, LyricInput, MelodyNote, SampleSpan, SongRevision, SourceAnchor,
     TakeRef, Timeline, document_hash, make_document,
 )
-from .plan import RenderPlan, plan_hash
+from .plan import RenderPlan, plan_hash, render_plan
+from .soulx import SoulXOptions, render_soulx
 
 
 class NewRequest(Data):
@@ -66,7 +67,8 @@ class RenderRequest(Data):
     plan: RenderPlan
     plan_sha256: Sha256
     output_path: str = Field(min_length=1)
-    backend: Literal["formant"] = "formant"
+    backend: Literal["formant", "soulx-singer"] = "formant"
+    soulx: SoulXOptions | None = None
 
 
 class HandoffRequest(Data):
@@ -210,6 +212,15 @@ def adopt_take(document: SongRevision, base_sha256: Sha256, analysis_path: str, 
         "alignments": [*document.alignments, *new_alignments],
     })
     return {"document": adopted, "document_sha256": document_hash(adopted), "adopted": promotion}
+
+
+def render(plan: RenderPlan, plan_sha256: Sha256, output_path: str, backend: str,
+           soulx: SoulXOptions | None) -> dict:
+    if backend == "soulx-singer":
+        return render_soulx(plan, plan_sha256, output_path, options=soulx)
+    if soulx is not None:
+        raise ValueError("SoulX options require backend='soulx-singer'")
+    return render_plan(plan, plan_sha256, output_path, backend)
 
 
 def handoff(plan: RenderPlan, plan_sha256: Sha256, revision_sha256: Sha256, render_receipt: dict,

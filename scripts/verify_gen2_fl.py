@@ -18,7 +18,7 @@ import warnings
 
 import numpy as np
 from scipy.io import wavfile
-from scipy.signal import correlate, resample_poly
+from scipy.signal import butter, correlate, resample_poly, sosfiltfilt
 
 
 FL_CLI = Path.home() / '.local/bin/flstudio.exe'
@@ -164,6 +164,14 @@ def read_saved(fl, project, grid, labels, sources, planned):
             'downbeat_bar_window_ticks': bar['window_ticks'], 'downbeat_offset_error_seconds': cue_error, 'clips': observed}
 
 
+def fit_sources(actual, placed):
+    model = np.column_stack([signal.ravel() for signal in placed])
+    coefficients, _, rank, _ = np.linalg.lstsq(model, actual.ravel(), rcond=None)
+    require(rank == len(placed), 'Beat and dry source signals are indistinguishable in this PCM comparison')
+    residual = actual - (model @ coefficients).reshape(actual.shape)
+    return coefficients, residual, float(np.linalg.norm(residual) / np.linalg.norm(actual))
+
+
 def pcm_readback(render, sources, start_seconds, gain):
     """Find both source signals in the native export after sample-rate conversion."""
     exact_start = start_seconds * render.rate
@@ -181,12 +189,18 @@ def pcm_readback(render, sources, start_seconds, gain):
         placed.append(np.pad(signal, ((start, len(render.pcm) - start - len(signal)), (0, 0))))
         converted.append(signal)
 
-    model = np.column_stack([signal.ravel() for signal in placed])
-    coefficients, _, rank, _ = np.linalg.lstsq(model, render.pcm.ravel(), rcond=None)
-    require(rank == len(sources), 'Beat and dry source signals are indistinguishable in this PCM comparison')
-    estimated = (model @ coefficients).reshape(render.pcm.shape)
-    residual = render.pcm - estimated
-    error_ratio = float(np.linalg.norm(residual) / np.linalg.norm(render.pcm))
+    coefficients, residual, full_band_error = fit_sources(render.pcm, placed)
+    error_ratio = full_band_error
+    cutoff = None
+    if any(source.rate != render.rate for source in sources):
+        # Match inside the shared passband, away from the resamplers' transition
+        # bands. Zero-phase filtering leaves the correlation's time origin intact.
+        cutoff = min(render.rate, *(source.rate for source in sources)) / 4
+        sos = butter(6, cutoff, fs=render.rate, output='sos')
+        placed = [sosfiltfilt(sos, signal, axis=0) for signal in placed]
+        filtered = sosfiltfilt(sos, render.pcm, axis=0)
+        coefficients, residual, error_ratio = fit_sources(filtered, placed)
+        converted = [signal[start:start + len(reference)] for signal, reference in zip(placed, converted)]
     require(error_ratio < 0.02, f'Native FL PCM differs from the two placed sources (residual ratio {error_ratio:.6f})')
 
     search = round(render.rate * .012)
@@ -203,7 +217,8 @@ def pcm_readback(render, sources, start_seconds, gain):
         origins.append({'path': str(source.path), 'expected_start_frame': start, 'observed_start_frame': found,
                         'start_error_frames': found - start,
                         'start_error_seconds': float((found - exact_start) / render.rate), 'fitted_gain': float(coefficient)})
-    return {'expected_clip_gain': gain, 'relative_residual_rms': error_ratio, 'origins': origins}
+    return {'expected_clip_gain': gain, 'relative_residual_rms': error_ratio, 'origins': origins,
+            'comparison_lowpass_hz': cutoff, 'full_band_relative_residual_rms': full_band_error}
 
 
 def verify_take(args, fl, work, grid, clock, name, beat, take, gain, result):

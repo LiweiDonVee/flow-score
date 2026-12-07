@@ -177,6 +177,11 @@ def singing_capabilities() -> dict:
     return info | {"status": "paths_configured", "max_window_sec": runtime.max_window_sec}
 
 
+def _require_note_capacity(note_id: str, frames: int, phonemes: list[str]) -> None:
+    if frames < len(phonemes)+3:
+        raise ValueError(f"Note {note_id} is too short for its pronunciation on SoulX-Singer's 20 ms grid")
+
+
 def _note_rows(score: SingingScore) -> list[dict]:
     from .lyrics import get_mumble
 
@@ -202,8 +207,7 @@ def _note_rows(score: SingingScore) -> list[dict]:
         start = note.start_tick*seconds_per_tick
         end = (note.start_tick+note.length_tick)*seconds_per_tick
         begin_frame, end_frame = round(start*FRAME_RATE), round(end*FRAME_RATE)
-        if end_frame-begin_frame < len(phones)+3:
-            raise ValueError(f"Note {note.id} is too short for its pronunciation on SoulX-Singer's 20 ms grid")
+        _require_note_capacity(note.id, end_frame-begin_frame, phones)
         rows.append({"id": note.id, "midi_pitch": note.midi_pitch, "lyric": note.lyric, "phonemes": phones,
                      "phrase": note.phrase, "continuation": note.continuation,
                      "start_sec": start, "end_sec": end, "start_frame": begin_frame, "end_frame": end_frame,
@@ -229,7 +233,8 @@ def _segments(rows: list[dict], end_frame: int, grouping: str, limit_sec: float)
 
 
 def _render_native(runtime: SoulXRuntime, ffmpeg: Path, segments: list[dict],
-                   reference: str, steps: int, cfg: float, seed: int, frames: int):
+                   reference: str, steps: int, cfg: float, seed: int, frames: int, *,
+                   preserve_note_frames: bool = False):
     import soundfile as sf
 
     with TemporaryDirectory(prefix="flow-score-soulx-") as temporary:
@@ -237,6 +242,8 @@ def _render_native(runtime: SoulXRuntime, ffmpeg: Path, segments: list[dict],
         worker = Path(__file__).with_name("_soulx_worker.py")
         payload = runtime.model_dump() | {"ffmpeg": str(ffmpeg), "segments": segments, "reference": reference,
                                          "steps": steps, "cfg": cfg, "seed": seed, "samples": frames}
+        if preserve_note_frames:
+            payload["preserve_note_frames"] = True
         env = os.environ | {"PYTHONUTF8": "1", "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",
                             "HF_HUB_DISABLE_IMPLICIT_TOKEN": "1", "HF_HOME": temporary,
                             "TEMP": temporary, "TMP": temporary, "TMPDIR": temporary,
@@ -263,11 +270,26 @@ def _render_native(runtime: SoulXRuntime, ffmpeg: Path, segments: list[dict],
         return samples, receipt
 
 
-def render_singing(singing_score: SingingScore, output_path: str, backend: str, reference: str, grouping: str,
-                   sample_rate: int | None, steps: int, cfg: float, seed: int) -> dict:
+def _encode_aligned_pcm24(native, rate: int, frames: int):
     import numpy as np
     from scipy.signal import resample_poly
     import soundfile as sf
+
+    if not np.isfinite(native).all() or not np.any(native):
+        raise RuntimeError("SoulX-Singer returned silence or non-finite samples")
+    common = gcd(SINGER_RATE, rate)
+    scaled = resample_poly(native, rate//common, SINGER_RATE//common) if rate != SINGER_RATE else native
+    aligned = np.pad(scaled[:frames], (0, max(0, frames-len(scaled))))
+    stream = io.BytesIO()
+    sf.write(stream, aligned, rate, format="WAV", subtype="PCM_24")
+    wav = stream.getvalue()
+    pcm, _ = sf.read(io.BytesIO(wav))
+    return wav, pcm, int(np.count_nonzero(np.abs(aligned)>1))
+
+
+def render_singing(singing_score: SingingScore, output_path: str, backend: str, reference: str, grouping: str,
+                   sample_rate: int | None, steps: int, cfg: float, seed: int) -> dict:
+    import numpy as np
 
     from .preview import _measure_pitch
 
@@ -284,15 +306,8 @@ def render_singing(singing_score: SingingScore, output_path: str, backend: str, 
     runtime, ffmpeg = _runtime()
     segments = _segments(rows, round(clock.end*FRAME_RATE), grouping, runtime.max_window_sec)
     native, execution = _render_native(runtime, ffmpeg, segments, reference, steps, cfg, seed, round(clock.end*SINGER_RATE))
-    if not np.isfinite(native).all() or not np.any(native):
-        raise RuntimeError("SoulX-Singer returned silence or non-finite samples")
-    common = gcd(SINGER_RATE, rate)
-    scaled = resample_poly(native, rate//common, SINGER_RATE//common) if rate != SINGER_RATE else native
     frames = clock.beat.frames if clock.beat else round(clock.end*rate)
-    aligned = np.pad(scaled[:frames], (0, max(0, frames-len(scaled))))
-    stream = io.BytesIO()
-    sf.write(stream, aligned, rate, format="WAV", subtype="PCM_24")
-    pcm, _ = sf.read(io.BytesIO(stream.getvalue()))
+    wav, pcm, clipped_samples = _encode_aligned_pcm24(native, rate, frames)
     readback = []
     for row in rows:
         midpoint = (row["start_sec"]+row["end_sec"])/2
@@ -301,7 +316,7 @@ def render_singing(singing_score: SingingScore, output_path: str, backend: str, 
         target = 440 * 2**((row["midi_pitch"]-69)/12)
         readback.append({"id": row["id"], "measured_midpoint_hz": estimate, "target_hz": target,
                          "midpoint_error_cents": 1200*log2(estimate/target) if estimate else None})
-    write_new(path, stream.getvalue())
+    write_new(path, wav)
     return {"backend": backend, "singing_score": singing_score, "requested": rows,
             "supported": {"note_frame_ms": 20, "generated_vocal_timing": "model interpreted",
                           "generated_f0": "model predicted", "phoneme_timing_controls": False,
@@ -312,5 +327,5 @@ def render_singing(singing_score: SingingScore, output_path: str, backend: str, 
             "audio": {"path": output_path, "sha256": digest_file(path), "sample_rate_hz": rate,
                       "frames": frames, "channels": 1, "start_sec": 0, "duration_sec": frames/rate,
                       "beat_sha256": clock.beat.sha256 if clock.beat else None,
-                      "peak_linear": float(np.max(np.abs(pcm))), "clipped_samples": int(np.count_nonzero(np.abs(aligned)>1))},
+                      "peak_linear": float(np.max(np.abs(pcm))), "clipped_samples": clipped_samples},
             "listening_review": "pending"}
