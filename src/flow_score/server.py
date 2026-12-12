@@ -24,7 +24,10 @@ def create_server() -> FastMCP:
         "Flow Score", log_level="WARNING",
         instructions=(
             "Local rap writing, analysis and preview tools. Pass a request object with the same "
-            "fields as the Flow Score CLI JSON. Keep returned scores to continue revisions. "
+            "fields as the Flow Score CLI JSON. Use gen3_new for new songs or gen3_import for "
+            "existing JSON. Continue with project_path and the chosen eligible revision_sha256. "
+            "Use gen3_history to recover candidates and gen3_inspect for local views. "
+            "Legacy Score and Gen 2 calls remain available. "
             "Candidates distinguish hard constraints, preferences, and unavailable evidence. "
             "Audio paths resolve on this host."
         ),

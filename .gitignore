@@ -13,3 +13,7 @@ __pycache__/
 *.flp
 *.safetensors
 *.gguf
+*.flow.sqlite
+*.flow.sqlite-*
+*.basalt
+*.song.json

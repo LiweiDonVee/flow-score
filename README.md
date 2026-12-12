@@ -2,7 +2,7 @@
 
 Flow Score 是面向 Agent 的本地说唱创作工具集。歌词、旋律、Flow 与录音观测可以各自编辑，按需在一个 Score 里对齐。CLI 与 MCP stdio 共用同一套核心和 JSON 请求。
 
-Gen 2 分支增加了稳定的音节 ID、局部修订，以及明确选择谱面或表演时序的试听计划。操作与实机复现见 [Gen 2 使用说明](docs/gen2.md)。
+在 Gen 3 中，整首歌保存在本地 `.flow.sqlite` 工程。用修订哈希选定原稿或任意候选，再按 ID 改一个字、一个落点或一个音符。导入旧稿会新建工程。参见 [Gen 3 使用与复现](docs/gen3.md)、[DSH 歌曲制作预设](integrations/dsh-flow-score-preset/README.md) 和 [Gen 2 兼容说明](docs/gen2.md)。
 
 ## 安装
 
@@ -11,7 +11,7 @@ Gen 2 分支增加了稳定的音节 ID、局部修订，以及明确选择谱�
     python -m pip install "mumble-rhyme @ git+https://github.com/LiweiDonVee/mumble-rhyme.git@addeb95e87b46f66241524b62b648169cfcffe1e" ./third_party/freestyle-prosody-extractor ".[pitch]"
 
     flow-score capabilities
-    flow-score new --input examples/start.json
+    flow-score gen3-new --input examples/gen3-new.json
     flow-score schema
 
 每条 CLI 命令接受 UTF-8 JSON 文件或标准输入。MCP 的操作名带 flow_score_ 前缀，连字符换成下划线，请求对象放在 request 下。[MCP 配置示例](examples/mcp.windows.json)
@@ -19,6 +19,8 @@ Gen 2 分支增加了稳定的音节 ID、局部修订，以及明确选择谱�
 两条启动命令和 MCP 配置使用安装环境里的 flow-score 与 flow-score-mcp。MCP 客户端未继承该环境时，将 command 改成可执行文件的绝对路径。
 
 ## 操作
+
+新作优先用 `gen3-new` 或 `gen3-import`。用 `gen3-inspect` 查局部，`gen3-revise`、`gen3-propose`、`gen3-assess` 和 `gen3-compare` 共用约束检查。有关录音、演绎、试听和交接的完整入口见 [Gen 3 操作表](docs/gen3.md)。以下接口继续支持旧数据和独立工具调用。
 
 | 能力 | 接口 |
 |---|---|

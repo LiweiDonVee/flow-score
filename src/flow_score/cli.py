@@ -37,14 +37,16 @@ def main(argv: list[str] | None = None) -> int:
             request = json.loads(source if source.strip() or not model_command_defaults else "{}")
         artifact_fields = {"render": "output_path", "singing-render": "output_path",
                            "export-prosody": "output_path", "analyze-prosody": "output_path",
-                           "gen2-render": "output_path", "gen2-analyze": "analysis_path"}
+                           "gen2-render": "output_path", "gen2-analyze": "analysis_path",
+                           "gen3-render": "output_path", "gen3-analyze": "analysis_path",
+                           "gen3-export": "output_path", "gen3-new": "project_path", "gen3-import": "project_path"}
         artifact_field = artifact_fields.get(args.command)
         artifact = request.get(artifact_field) if artifact_field and isinstance(request, dict) else None
         if args.output and isinstance(artifact, str) and Path(args.output).resolve() == Path(artifact).resolve():
             raise ValueError(f"Response --output and artifact {artifact_field} must be different files")
         response = execute(args.command, request)
         output = json.dumps(response, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
-        if args.output:
+        if args.output and (response["ok"] or not args.command.startswith("gen3-")):
             write_new(Path(args.output), output.encode("utf-8"))
         else:
             print(output, end="")

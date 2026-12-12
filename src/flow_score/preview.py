@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import Literal, Protocol
 
 import numpy as np
-from scipy.signal import butter, correlate, find_peaks, sosfilt
 import soundfile as sf
 
 from .lyrics import analysis_for, validate_lyric_anchors
@@ -176,6 +175,8 @@ class FormantBackend:
                 "additional_articulation_tags": "unsupported", "speaker_or_reference_timbre": "unsupported"}
 
     def synthesize(self, plan: Plan, sample_rate: int) -> np.ndarray:
+        from scipy.signal import butter, sosfilt
+
         output = np.zeros(round(plan.duration_sec * sample_rate), dtype=float)
         phase_by_slot: dict[str, float] = {}
         noise_by_slot: dict[str, np.random.Generator] = {}
@@ -232,6 +233,8 @@ def _backend(name: str) -> PreviewBackend:
 
 
 def _measure_pitch(samples: np.ndarray, rate: int) -> float | None:
+    from scipy.signal import correlate, find_peaks
+
     if len(samples) < rate * 0.025 or float(np.max(np.abs(samples))) < 0.0005:
         return None
     samples = samples - samples.mean()

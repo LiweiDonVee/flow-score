@@ -10,7 +10,16 @@ const gen2ScoreFields = {
   'gen2-render': 'plan',
   'gen2-handoff': 'plan',
 }
+const gen3Create = ['gen3-new', 'gen3-import']
+const gen3Append = ['gen3-revise', 'gen3-propose', 'gen3-adopt']
+const gen3Outputs = {
+  'gen3-render': ['output_path', '.wav'],
+  'gen3-export': ['output_path', '.json'],
+  'gen3-analyze': ['analysis_path', '.json'],
+}
 const operations = [
+  ...gen3Create, ...gen3Append, ...Object.keys(gen3Outputs),
+  'gen3-inspect', 'gen3-history', 'gen3-assess', 'gen3-compare', 'gen3-compile', 'gen3-assets', 'gen3-handoff',
   'capabilities', 'schema', 'new', 'validate', 'set-clock', 'analyze',
   'prosody-config', 'analyze-prosody', 'export-prosody', 'grid', 'seed-flow',
   'seed-melody', 'align', 'check', 'compare', 'revise', 'write', 'compare-rhyme',
@@ -21,6 +30,21 @@ const operations = [
 const readFields = ['audio_path', 'beat_path', 'profile_path']
 const basaltRankBackends = ['basalt-gemma4-12b', 'basalt-gemma4-26b', 'basalt-qwen4-35b-a3b-nvfp4']
 const maxInline = 128 * 1024
+
+function gen3Summary(request, result) {
+  const {base_sha256, ready, summary, candidates} = result
+  // DSH enforces lossless JSON, so absent fields cannot be returned as undefined.
+  const defined = row => Object.fromEntries(Object.entries(row).filter(([, value]) => value !== undefined))
+  return defined({
+    project_path: request.project_path,
+    revision_sha256: result.revision_sha256 ?? request.revision_sha256,
+    base_sha256,
+    backend: result.target?.backend ?? request.backend,
+    mode: result.mode ?? result.target?.mode ?? request.mode,
+    ready, summary,
+    candidates: candidates?.map(({id, status, revision_sha256}) => defined({id, status, revision_sha256})),
+  })
+}
 
 function scoreFrom(document, candidate, field = "score") {
   const result = document.result ?? document
@@ -132,6 +156,70 @@ export function registerFlowTools({config = {}, resolveRuntime, tool, grant, ser
     }
   }
 
+  async function prepareGen3(g, agent, operation, request) {
+    if (!request.project_path) throw Error('Gen 3 requires request.project_path, for example song.flow.sqlite')
+    const creating = gen3Create.includes(operation)
+    if (creating || gen3Append.includes(operation) || gen3Outputs[operation]) await taskRoot(g, agent)
+    // Apply the stricter task-output boundary even to read-only database queries.
+    const project = await addressed(g, request.project_path, true)
+    if (!project.toLowerCase().endsWith('.flow.sqlite') ||
+        path.relative(project, path.resolve(g.root, request.project_path)) !== '') {
+      throw Error('Use a canonical .flow.sqlite path in this task output tree')
+    }
+    const info = await exists(project)
+    if (creating && info) throw Error('Project already exists. Choose a new .flow.sqlite file.')
+    if (!creating && (!info?.isFile() || info.nlink !== 1)) throw Error('Expected an existing single-link project file')
+    // SQLite can consult adjacent files without their paths appearing in the request.
+    for (const suffix of ['-journal', '-wal', '-shm']) {
+      if (await exists(project + suffix)) throw Error('SQLite sidecar present. Close or recover this project before use.')
+    }
+    if (creating) await fs.mkdir(path.dirname(project), {recursive: true})
+    request.project_path = project
+    const inputs = new Set()
+    async function attachment(file) {
+      const {absolute, data} = await loadJson(g, file)
+      inputs.add(absolute)
+      return {absolute, data}
+    }
+    // Imported documents and edits may contain nested audio references. Validate them
+    // here, but do not grant read access until an operation actually needs that audio.
+    async function validateReferences(value) {
+      if (!value || typeof value !== 'object') return
+      if (value.beat?.path != null) await checkEmbeddedPath(g, value.beat.path)
+      if (value.audio?.path != null) await checkEmbeddedPath(g, value.audio.path)
+      for (const item of Object.values(value)) {
+        if (item && typeof item === 'object') await validateReferences(item)
+      }
+    }
+    if (operation === 'gen3-new' && request.beat_path != null) inputs.add(request.beat_path)
+    if (operation === 'gen3-analyze' && request.audio_path != null) inputs.add(request.audio_path)
+    if (operation === 'gen3-import') {
+      const source = await attachment(request.source_path)
+      request.source_path = source.absolute
+      await validateReferences(source.data)
+      if (Array.isArray(request.analysis_paths)) {
+        const analyses = []
+        for (const file of request.analysis_paths) {
+          const item = await attachment(file)
+          await validateReferences(item.data)
+          analyses.push(item.absolute)
+        }
+        request.analysis_paths = analyses
+      }
+    }
+    if (operation === 'gen3-adopt' || operation === 'gen3-handoff') {
+      const adopting = operation === 'gen3-adopt'
+      const field = adopting ? 'analysis_path' : 'receipt_path'
+      const {absolute, data} = await attachment(request[field])
+      request[field] = absolute
+      const audio = adopting ? data?.observation?.audio : (data?.result ?? data)?.audio
+      await checkEmbeddedPath(g, audio?.path)
+      inputs.add(audio.path)
+    }
+    await validateReferences(request)
+    return inputs
+  }
+
   const fileParameters = {
     score_file: {type: 'string', description: 'Addressed Score, singing score, Gen 2 document or plan, or a saved response containing one.'},
     candidate: {type: 'integer', minimum: 0, description: 'Optional zero-based eligible candidate index in a saved write, revise or gen2-revise response.'},
@@ -139,10 +227,14 @@ export function registerFlowTools({config = {}, resolveRuntime, tool, grant, ser
 
   tool({
     name: 'flow_score',
-    description: 'Run the installed Flow Score CLI with its normal JSON request. Call schema for an operation schema. In shared use, capabilities also reports the protected task root for relative paths. Use save_as for a new response file. Gen 2 keeps lyrics, Flow, melody, take observations and render plans separate. Use score_file to continue a saved document or plan and receipt_file with gen2-handoff to verify a saved Gen 2 render. Legacy Score and singing score operations are also available. rank-candidates supports explicit local Basalt Gemma and Qwen4 scoring. Render dry, sample-aligned WAVs with formant or SoulX-Singer. Model-backed commands use local cached weights only.',
+    description: 'Execute the requested Flow Score operation through this tool. Start new songs with Gen 3. Example: {"operation":"gen3-new","request":{"project_path":"draft.flow.sqlite","id":"draft","lyrics":[{"id":"line","text":"Supplied line"}]}}. Keep project_path and the returned revision_sha256 for edits. Continue an eligible candidate by its revision_sha256. gen3-history lists revisions. gen3-render uses a new output_path and optional save_as for the receipt used by gen3-handoff. For gen2-new, supply request.id (a unique string). Optional request.lyrics is an array whose entries each have string id and text. For example: {"operation":"gen2-new","request":{"id":"draft-1","lyrics":[{"id":"line-1","text":"Supplied line"}]},"save_as":"draft-1.json"}. save_as belongs beside operation and request and names a new file. For another operation, call schema with request.command set to its name when its input is unclear. In shared use, capabilities also reports the protected task root for relative paths. Use save_as for a new response file. Gen 2 keeps lyrics, Flow, melody, take observations and render plans separate. Use score_file to continue a saved document or plan and receipt_file with gen2-handoff to verify a saved Gen 2 render. Legacy Score and singing score operations are also available. rank-candidates supports explicit local Basalt Gemma and Qwen4 scoring. Render dry, sample-aligned WAVs with formant or SoulX-Singer. Model-backed commands use local cached weights only.',
     parameters: {type: 'object', additionalProperties: false, required: ['operation'], properties: {
       operation: {enum: operations},
-      request: {type: 'object', additionalProperties: true, properties: {
+      request: {type: 'object', additionalProperties: true,
+        description: 'The selected operation input. gen3-new requires project_path and id. gen2-new requires id. Both accept lyrics as an array of {id, text}. schema uses command to select an operation.',
+        properties: {
+        project_path: {type: 'string', description: 'Gen 3 project in this task, e.g. draft.flow.sqlite. Use a new path for gen3-new and gen3-import.'},
+        revision_sha256: {type: 'string', description: 'Use the exact revision hash from the selected response or eligible candidate.'},
         scoring_backend: {type: 'string', enum: ['mumble-rhyme', ...basaltRankBackends],
           description: 'For rank-candidates. Select Basalt explicitly to score supplied candidates. Omit to use Mumble Rhyme.'},
       }},
@@ -163,6 +255,10 @@ export function registerFlowTools({config = {}, resolveRuntime, tool, grant, ser
       const g = await grant(exec.agent)
       return serial(g.sessionId, async () => {
         const request = {...args.request}
+        const gen3 = operation.startsWith('gen3-')
+        if (gen3 && (args.score_file !== undefined || args.candidate !== undefined || args.receipt_file !== undefined)) {
+          throw Error('Gen 3 uses request.project_path, revision_sha256 and, for handoff, receipt_path')
+        }
         if (args.candidate !== undefined && !args.score_file) throw Error('candidate requires score_file')
         const gen2 = operation.startsWith('gen2-')
         const gen2Field = gen2ScoreFields[operation]
@@ -184,7 +280,10 @@ export function registerFlowTools({config = {}, resolveRuntime, tool, grant, ser
         for (const field of readFields) {
           if (request[field] != null) request[field] = await addressed(g, request[field])
         }
-        if (gen2) {
+        let inputs
+        if (gen3) {
+          inputs = await prepareGen3(g, exec.agent, operation, request)
+        } else if (gen2) {
           await checkGen2Paths(g, operation, request)
         } else {
           for (const clock of [request.clock, request.score?.clock, request.singing_score?.clock]) {
@@ -200,8 +299,10 @@ export function registerFlowTools({config = {}, resolveRuntime, tool, grant, ser
           throw Error('This local preset enables the built-in formant preview. DiffSinger input export is available.')
         }
 
-        const artifactField = operation === 'gen2-analyze' ? 'analysis_path' : 'output_path'
-        const artifactExtension = render || singingRender || gen2Render ? '.wav' : '.json'
+        const [artifactField, artifactExtension] = gen3Outputs[operation] ?? [
+          operation === 'gen2-analyze' ? 'analysis_path' : 'output_path',
+          render || singingRender || gen2Render ? '.wav' : '.json',
+        ]
         let responseFile
         if (args.save_as || request[artifactField] != null) {
           await taskRoot(g, exec.agent)
@@ -228,17 +329,39 @@ export function registerFlowTools({config = {}, resolveRuntime, tool, grant, ser
         }
         for (const key of ['FLOW_SCORE_MUMBLE_EXECUTABLE', 'HF_TOKEN', 'HUGGING_FACE_HUB_TOKEN']) delete env[key]
         if (mumble && path.isAbsolute(mumble)) env.FLOW_SCORE_MUMBLE_EXECUTABLE = mumble
+        if (gen3) {
+          // The CLI checks its own file reads against this per-invocation list,
+          // including references loaded from an existing SQLite revision.
+          env.FLOW_SCORE_ALLOWED_INPUTS = '[]'
+          if (operation === 'gen3-render' || operation === 'gen3-handoff') {
+            const {project_path, revision_sha256} = request
+            const assets = await runProcess(['gen3-assets', '--input', '-'], {cwd, env}, exec.signal,
+              {executable, input: JSON.stringify({project_path, revision_sha256})})
+            if (assets.interrupted || ![0, 2].includes(assets.exit_code)) throw Error('Unable to verify project assets')
+            const response = JSON.parse(assets.stdout)
+            if (!response.ok) return response
+            const beat = response.result.beat_path
+            if (beat != null) {
+              await checkEmbeddedPath(g, beat)
+              inputs.add(beat)
+            }
+          }
+          env.FLOW_SCORE_ALLOWED_INPUTS = JSON.stringify([...inputs])
+        }
         const argv = [operation, '--input', '-']
         if (responseFile) argv.push('--output', responseFile)
-        const killTree = singingRender || basaltRank || (gen2Render && request.backend === 'soulx-singer')
+        const killTree = singingRender || basaltRank || operation === 'gen3-propose' ||
+          ((gen2Render || operation === 'gen3-render') && request.backend === 'soulx-singer')
         const result = await runProcess(argv, {cwd, env}, exec.signal,
           {executable, input: JSON.stringify(request), killTree})
         if (result.interrupted || ![0, 2].includes(result.exit_code)) throw Error('Flow Score exited before returning a complete response')
 
         if (responseFile && (await exists(responseFile))) {
           if (result.exit_code === 0 && (await fs.stat(responseFile)).size > maxInline) {
+            const compact = gen3 ? gen3Summary(request, (await loadJson(g, responseFile)).data.result) : undefined
             return {ok: true, saved_as: responseFile, [artifactField]: request[artifactField] ?? null,
-              detail: gen2 ? 'Full structured response saved in the protected workspace.'
+              ...(compact && {result: compact}),
+              detail: gen2 || gen3 ? 'Full structured response saved in the protected workspace.'
                 : 'Full structured response saved. Use score_file to reuse the saved score.'}
           }
           const {data} = await loadJson(g, responseFile)

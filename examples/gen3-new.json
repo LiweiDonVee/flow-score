@@ -1,0 +1,18 @@
+{
+  "project_path": "dawn.flow.sqlite",
+  "id": "dawn",
+  "clock": {"sample_rate_hz": 48000, "bpm": 120, "downbeat_sample": 0, "duration_samples": 96000},
+  "lyrics": [{"id": "l1", "text": "stay true"}],
+  "flow": [
+    {"id": "f1", "timing": {"kind": "beats", "start_beat": "1", "length_beats": "1", "offset_samples": -480}},
+    {"id": "f2", "timing": {"kind": "beats", "start_beat": "2", "length_beats": "1"}}
+  ],
+  "melody": [
+    {"id": "n1", "timing": {"kind": "beats", "start_beat": "1", "length_beats": "1"}, "midi_pitch": 60},
+    {"id": "n2", "timing": {"kind": "beats", "start_beat": "2", "length_beats": "1"}, "midi_pitch": 62}
+  ],
+  "alignments": [
+    {"id": "a1", "slot_id": "f1", "syllable_id": "l1:w1:s1", "note_ids": ["n1"]},
+    {"id": "a2", "slot_id": "f2", "syllable_id": "l1:w2:s1", "note_ids": ["n2"]}
+  ]
+}

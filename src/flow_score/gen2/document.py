@@ -46,6 +46,7 @@ class SampleSpan(Data):
     length_samples: int = Field(gt=0)
 
 
+@lru_cache(maxsize=4096)
 def _fraction(value: str) -> Fraction:
     try:
         return Fraction(value)
@@ -241,9 +242,9 @@ def _rhyme_engine() -> RhymeEngine:
 
 
 def _make_word(line_id: str, token: Match[str], reading: int | None,
-               word_index: int, parent_hash: str | None) -> LyricWord:
+               word_index: int, parent_hash: str | None, engine: RhymeEngine | None = None) -> LyricWord:
     text = token.group()
-    alternatives = _rhyme_engine().readings(text.replace("’", "'"))
+    alternatives = (engine or _rhyme_engine()).readings(text.replace("’", "'"))
     phones = None
     if reading is not None:
         if reading >= len(alternatives):
@@ -264,12 +265,12 @@ def _make_word(line_id: str, token: Match[str], reading: int | None,
     return LyricWord(id=word_id, start=start, end=end, text=text, syllables=syllables)
 
 
-def _new_line(source: LyricInput, parent_hash: str | None = None) -> LyricLine:
+def _new_line(source: LyricInput, parent_hash: str | None = None, engine: RhymeEngine | None = None) -> LyricLine:
     tokens = list(WORDS.finditer(source.text))
     missing = source.readings.keys() - set(range(len(tokens)))
     if missing:
         raise ValueError(f"Line {source.id} has pronunciation choices for missing word indices {sorted(missing)}")
-    words = [_make_word(source.id, token, source.readings.get(idx), idx, parent_hash)
+    words = [_make_word(source.id, token, source.readings.get(idx), idx, parent_hash, engine)
              for idx, token in enumerate(tokens)]
     return LyricLine(id=source.id, text=source.text, words=words)
 
@@ -278,8 +279,9 @@ def make_document(
     id: Id, clock: Timeline | None = None, lyrics: list[LyricInput] | None = None,
     flow: list[FlowTarget] | None = None, melody: list[MelodyNote] | None = None,
     alignments: list[Alignment] | None = None, takes: list[TakeRef] | None = None,
+    *, engine: RhymeEngine | None = None,
 ) -> dict:
-    document = SongRevision(id=id, clock=clock or Timeline(), lyrics=[_new_line(line) for line in lyrics or []],
+    document = SongRevision(id=id, clock=clock or Timeline(), lyrics=[_new_line(line, engine=engine) for line in lyrics or []],
                             flow=flow or [], melody=melody or [], alignments=alignments or [], takes=takes or [])
     return {"document": document, "document_sha256": document_hash(document)}
 
@@ -343,7 +345,8 @@ class Alternative(Data):
                                      description="Tracks or clock that must stay exactly equal to the parent.")
 
 
-def _edit_line(line: LyricLine, edits: list[ReplaceText], parent_hash: str) -> tuple[LyricLine, list[tuple[Rebind, str]]]:
+def _edit_line(line: LyricLine, edits: list[ReplaceText], parent_hash: str,
+               engine: RhymeEngine | None = None) -> tuple[LyricLine, list[tuple[Rebind, str]]]:
     pieces, unchanged_ranges = [], []
     reading_spans, rebind_spans = {}, []
     position, shift = 0, 0
@@ -393,7 +396,7 @@ def _edit_line(line: LyricLine, edits: list[ReplaceText], parent_hash: str) -> t
         if previous_word is not None and previous_word.text == token.group():
             word = previous_word.model_copy(update={"start": span[0], "end": span[1]})
         else:
-            word = _make_word(line.id, token, reading_spans.get(span), index, parent_hash)
+            word = _make_word(line.id, token, reading_spans.get(span), index, parent_hash, engine)
         words[span] = word
 
     rebinds = []
@@ -415,7 +418,8 @@ class _EditConflict(ValueError):
 _PUT_TRACK: dict[type, Track] = {PutFlow: "flow", PutMelody: "melody", PutAlignment: "alignments"}
 
 
-def _apply(document: SongRevision, base_hash: str, edits: list[Edit]) -> SongRevision:
+def _apply(document: SongRevision, base_hash: str, edits: list[Edit], *,
+           engine: RhymeEngine | None = None, share_validated_rows: bool = False) -> SongRevision:
     tracks = {track: {row.id: row for row in getattr(document, track)} for track in TRACKS}
     clock = document.clock
     original_lines = tracks["lyrics"].copy()
@@ -434,7 +438,7 @@ def _apply(document: SongRevision, base_hash: str, edits: list[Edit]) -> SongRev
         elif isinstance(edit, AddLyric):
             if edit.value.id in original_lines or edit.value.id in tracks["lyrics"]:
                 raise ValueError(f"Lyric line {edit.value.id} already exists")
-            tracks["lyrics"][edit.value.id] = _new_line(edit.value, base_hash)
+            tracks["lyrics"][edit.value.id] = _new_line(edit.value, base_hash, engine)
         elif isinstance(edit, SetClock):
             if edit.value.sample_rate_hz != document.clock.sample_rate_hz:
                 raise ValueError(f"set_clock must keep the project sample rate at {document.clock.sample_rate_hz} Hz")
@@ -449,7 +453,7 @@ def _apply(document: SongRevision, base_hash: str, edits: list[Edit]) -> SongRev
     for line_id, changes in text_edits.items():
         if line_id not in original_lines or line_id not in tracks["lyrics"]:
             raise ValueError(f"No retained parent lyric line {line_id} to edit")
-        tracks["lyrics"][line_id], replacements = _edit_line(original_lines[line_id], changes, base_hash)
+        tracks["lyrics"][line_id], replacements = _edit_line(original_lines[line_id], changes, base_hash, engine)
         rebinds.extend(replacements)
 
     new_syllables = {syllable.id for syllable in _syllables(_words(list(tracks["lyrics"].values())))}
@@ -468,6 +472,17 @@ def _apply(document: SongRevision, base_hash: str, edits: list[Edit]) -> SongRev
     if broken:
         raise _EditConflict("unresolved_lyric_anchors", {"affected": broken})
 
+    if share_validated_rows:
+        # Gen 3 treats validated rows as immutable. Re-run whole-song reference
+        # checks while retaining the existing word, timing and note instances.
+        updates = {track: list(items.values()) for track, items in tracks.items()}
+        updates["clock"] = clock
+        if all(getattr(document, field) == value for field, value in updates.items()):
+            return document
+        return SongRevision.model_validate({
+            "id": document.id, "revision": document.revision + 1, "parent_sha256": base_hash,
+            "takes": document.takes, **updates,
+        })
     parent = document.model_dump(mode="json")
     updated = {track: [row.model_dump(mode="json") for row in items.values()] for track, items in tracks.items()}
     updated["clock"] = clock.model_dump(mode="json")

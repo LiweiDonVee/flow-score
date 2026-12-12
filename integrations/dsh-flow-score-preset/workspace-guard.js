@@ -98,11 +98,14 @@ export function installGuard(ctx, config, belongsToComposition) {
   // This public event follows the completed recompose and precedes a first
   // model assembly. Exact generation membership also releases an old mask when
   // the user selects a different preset on the same blank Agent.
-  ctx.on('agent-preset/selected', sessionId => {
+  ctx.on('agent-preset/selected', async sessionId => {
     const agent = ctx.agents.get(sessionId)
     if (!agent) return
-    if (belongsToComposition(agent)) bind(agent, true)
-    else release(agent)
+    if (!belongsToComposition(agent)) return release(agent)
+    // The departing preset's listener may run after ours on the same event.
+    // Let it lift its own mask first. Dispatch remains unbound until admission.
+    await Promise.resolve()
+    if (active && ctx.agents.get(sessionId) === agent && belongsToComposition(agent)) bind(agent, true)
   })
   // Selecting a preset on an already-created blank Session recomposes it without
   // another agent/created event. Admit once before its first model step.

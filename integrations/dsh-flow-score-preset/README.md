@@ -4,7 +4,7 @@
 
 ## 安装与选择
 
-1. 使用本机 Flow Score `0.2.0.dev1` 或带 `gen2-*` 命令的后续版本。保存或混音 FL 工程还需要受保护入口可调用的 FL Studio CLI 1.3.0.dev10 与本机 FL Studio 2026。FL 默认使用用户通过 uv tools 安装的 `flstudio-cli` Python，也可由维护者在 `production-workspace` 配置 `python` 的绝对路径。
+1. 使用本机带 `gen3-*`、`gen3-assets` 和 `FLOW_SCORE_ALLOWED_INPUTS` 文件校验的 Flow Score 0.3 运行时。保存或混音 FL 工程还需要受保护入口可调用的 FL Studio CLI 1.3.0.dev10 与本机 FL Studio 2026。FL 默认使用用户通过 uv tools 安装的 `flstudio-cli` Python，也可由维护者在 `production-workspace` 配置 `python` 的绝对路径。
 2. 在 DSH home 的 `flow-score-production/runtime.json` 写入本机 Flow Score CLI 的绝对路径。DSH home 默认是 `%USERPROFILE%\.dsh`，也可由启动环境的 `DSH_HOME` 指定。按需在同一文件中添加 `mumbleExecutable` 的绝对路径。两个入口都读取这份本机配置。包内插件可显式覆盖 `flowExecutable`、`mumbleExecutable` 或 `storageRoot`。每项 CLI 路径依次采用插件配置、`runtime.json` 和环境变量 `FLOW_SCORE_EXECUTABLE` 或 `FLOW_SCORE_MUMBLE_EXECUTABLE`。使用自定义 `storageRoot` 时，在两个入口配置相同位置并将 `runtime.json` 放在那里。
 3. 在目标 profile 安装本地 tgz。使用 `dsh plugin --profile PROFILE add PATH_TO_TGZ` 首次安装或直接升级同名包。歌曲制作预设 ID 仍为 `flow-score-production`，重开该预设的会话可继续使用已有作品文件。
 4. 新建或重开会话，调用 `flow_score` 的 `capabilities` 确认 CLI。使用普通预设时，工具回执的 `task_root` 和 `mode` 显示会话输出目录与权限。使用歌曲制作预设时，也可用 `workspace_files` 的 `status` 查任务根，再用 `flstudio` 的参数数组 `["--version"]` 核对 FL 适配器。需要生成文件时选择该会话的 **workspace-write**。
@@ -17,7 +17,19 @@
 
 ## 使用
 
-在 DSH 中通过 `flow_score` 的 `operation` 选择 Gen 2 命令，通过 `request` 传入该命令的参数。相对输出路径从会话任务根解析。用 `schema` 与 `request.command` 查看每个命令的请求结构。
+在 DSH 中通过 `flow_score` 的 `operation` 选择命令，通过 `request` 传入参数。新作默认从 Gen 3 开始。相对路径从会话任务根解析。用 `schema` 与 `request.command` 查看每个命令的请求结构。
+
+```json
+{"operation":"gen3-new","request":{"project_path":"song.flow.sqlite","id":"song","lyrics":[{"id":"line","text":"Still the night calls"}]}}
+```
+
+Gen 3 会把工程保存在当前任务的 `.flow.sqlite` 文件中。同一会话切换到允许 `flow_score` 的其他预设后可继续用这个路径。用 `gen3-history` 查询版本。把所选的 `revision_sha256` 和 `project_path` 放入 `request`，可用 `gen3-inspect` 检查、`gen3-revise` 局部修改、`gen3-assess` 评估或 `gen3-compare` 对比。修改后用符合条件的 `result.candidates[].revision_sha256` 续作，保留原版。
+
+试听时给 `gen3-render` 新的 `request.output_path`（WAV），在外层设 `save_as`（JSON）。用同一修订调用 `gen3-handoff`，把该 JSON 路径填入 `request.receipt_path`，按工程填写 `ppq`、`zero_tick`。交接前核对 BPM、拍号、下拍和音频起点。要跨工程带走单个版本时可用 `gen3-export` 输出 JSON，在新工程用 `gen3-import` 读取 `source_path`。关联音频需在当前工作区可读。SQLite 只允许当前会话输出树内的独立文件，存在日志旁文件时先关闭占用或恢复数据库。
+
+### 继续使用旧稿
+
+已有 Gen 2 和旧 Score 可原样使用，按需通过 `gen3-import` 另建工程。Gen 2 仍使用 JSON 保存和接续。
 
 ```json
 {"operation":"gen2-new","request":{"id":"first-draft","lyrics":[{"id":"line","text":"Still the night calls"}]},"save_as":"first-draft.json"}

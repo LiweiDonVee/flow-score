@@ -1,0 +1,8 @@
+{
+  "id": "cross-preset-example",
+  "clock": {"sample_rate_hz": 16000, "duration_samples": 19200, "bpm": 120, "downbeat_sample": 800},
+  "lyrics": [{"id": "line", "text": "go"}],
+  "flow": [{"id": "slot", "accent": "strong", "timing": {"kind": "samples", "start_sample": 8000, "length_samples": 4000}}],
+  "melody": [{"id": "note", "midi_pitch": 69, "timing": {"kind": "samples", "start_sample": 8000, "length_samples": 4000}}],
+  "alignments": [{"id": "link", "slot_id": "slot", "syllable_id": "line:w1:s1", "note_ids": ["note"]}]
+}

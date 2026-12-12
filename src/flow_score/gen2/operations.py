@@ -99,7 +99,7 @@ class TakeAnalysis(Data):
 
 def new_document(id: Id, clock: Timeline, beat_path: str | None, lyrics: list[LyricInput],
                  flow: list[FlowTarget], melody: list[MelodyNote], alignments: list[Alignment],
-                 takes: list[TakeRef]) -> dict:
+                 takes: list[TakeRef], *, engine=None) -> dict:
     if beat_path is not None:
         if clock.beat is not None:
             raise ValueError("Supply clock.beat or beat_path")
@@ -108,7 +108,7 @@ def new_document(id: Id, clock: Timeline, beat_path: str | None, lyrics: list[Ly
         if "sample_rate_hz" not in clock.model_fields_set:
             fields["sample_rate_hz"] = beat.sample_rate_hz
         clock = Timeline.model_validate(fields | {"beat": beat})
-    return make_document(id, clock, lyrics, flow, melody, alignments, takes)
+    return make_document(id, clock, lyrics, flow, melody, alignments, takes, engine=engine)
 
 
 def analyze_take(document: SongRevision, audio_path: str, analysis_path: str, take_id: Id,
@@ -160,7 +160,7 @@ def adopt_take(document: SongRevision, base_sha256: Sha256, analysis_path: str, 
     payload = Path(analysis_path).read_bytes()
     if sha256(payload).hexdigest() != analysis_sha256:
         raise ValueError("Observation attachment does not match analysis_sha256")
-    attachment = TakeAnalysis.model_validate_json(payload)
+    attachment = TakeAnalysis.model_validate_json(payload.decode("utf-8-sig"))
     take = attachment.observation
     if document.clock.sample_rate_hz != attachment.project_rate_hz:
         raise ValueError("Take analysis uses a different project sample rate")

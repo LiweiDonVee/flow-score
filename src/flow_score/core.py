@@ -19,6 +19,7 @@ from .basalt import basalt_capabilities
 from .gen2 import operations as gen2
 from .gen2.document import SongRevision, revise_document
 from .gen2.plan import RenderPlan, compile_plan
+from .gen3 import operations as gen3
 from .lyrics import (
     DictionaryOptions, ModelSize, Quantization, ScoringBackend, analysis_for, bind_line, compare_rhyme, find_rhymes,
     model_download, model_selection, model_status, rank_candidates, search_lyrics, seed_melody, suggest_lyrics,
@@ -291,6 +292,8 @@ def capabilities() -> dict:
     model, quantization = model_selection()
     return {"version": __version__, "score_schema_version": "1.0", "song_revision_schema_version": "2.0",
             "dependencies": dependencies,
+            "project_schema_version": "3.0", "project_format": ".flow.sqlite",
+            "default_song_entry": "gen3-new", "import_song": "gen3-import",
             "operations": list(OPERATIONS), "preview_entry_point_group": "flow_score.preview",
             "default_preview_backend": "formant", "dictionary_language": "English with ARPAbet overrides",
             "singing": singing_capabilities(),
@@ -355,6 +358,7 @@ OPERATIONS = {
     "gen2-plan": Operation(gen2.PlanRequest, compile_plan, "Compile a song revision in explicit score or performance mode."),
     "gen2-render": Operation(gen2.RenderRequest, gen2.render, "Render a plan-bound dry WAV using formant or score-mode SoulX-Singer."),
     "gen2-handoff": Operation(gen2.HandoffRequest, gen2.handoff, "Verify render identity and compute beat-aligned DAW placement."),
+    **gen3.operations(Operation),
 }
 
 
