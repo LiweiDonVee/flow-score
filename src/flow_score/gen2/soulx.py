@@ -25,8 +25,12 @@ class SoulXOptions(Data):
     cfg: float = Field(default=3.0, ge=0, le=10)
     seed: int = Field(default=2407, ge=0, le=2**32 - 1, strict=True)
 
+    @property
+    def compact_notes(self) -> bool:
+        return False
 
-def _native_rows(plan: RenderPlan) -> list[dict]:
+
+def _native_rows(plan: RenderPlan, *, compact_notes: bool = False) -> list[dict]:
     frames_per_sample = Fraction(singing.SINGER_RATE, singing.HOP * plan.clock.sample_rate_hz)
     rows = []
     note_ids = set()
@@ -55,7 +59,7 @@ def _native_rows(plan: RenderPlan) -> list[dict]:
             exact_start = pitch.start_sample * frames_per_sample
             exact_end = pitch.end_sample * frames_per_sample
             start_frame, end_frame = round(exact_start), round(exact_end)
-            singing._require_note_capacity(note_id, end_frame - start_frame, phones)
+            singing._require_note_capacity(note_id, end_frame - start_frame, phones, compact=compact_notes)
 
             continuation = bool(previous and previous["end_sample"] == pitch.start_sample
                                 and previous["syllable_id"] == unit.syllable_id)
@@ -69,6 +73,8 @@ def _native_rows(plan: RenderPlan) -> list[dict]:
                 "start_rounding_ms": float((start_frame - exact_start) * _FRAME_MS),
                 "end_rounding_ms": float((end_frame - exact_end) * _FRAME_MS),
             })
+            if end_frame - start_frame < len(phones) + 3:
+                rows[-1]["compact"] = True
             note_ids.add(note_id)
     return rows
 
@@ -108,8 +114,8 @@ def render_soulx(plan: RenderPlan, plan_sha256: str, output_path: str, options: 
     rate = plan.clock.sample_rate_hz
     if not 8000 <= rate <= 192000:
         raise ValueError("SoulX-Singer requires a sample rate between 8000 and 192000 Hz")
-    rows = _native_rows(plan)
     options = options if options is not None else SoulXOptions()
+    rows = _native_rows(plan, compact_notes=options.compact_notes)
     native_length = Fraction(plan.duration_samples * singing.SINGER_RATE, rate)
     runtime, ffmpeg = singing._runtime()
     segments = singing._segments(rows, round(native_length / singing.HOP), options.grouping, runtime.max_window_sec)
@@ -135,6 +141,7 @@ def render_soulx(plan: RenderPlan, plan_sha256: str, output_path: str, options: 
             "midi_pitch": row["midi_pitch"], "start_frame": row["start_frame"], "end_frame": row["end_frame"],
             "start_rounding_ms": row["start_rounding_ms"], "end_rounding_ms": row["end_rounding_ms"],
             "continuation": row["continuation"],
+            **({"compact": True} if row.get("compact") else {}),
         } for row in rows],
         "supported": {
             "note_frame_ms": _FRAME_MS, "note_rounding": "nearest frame, ties to even",

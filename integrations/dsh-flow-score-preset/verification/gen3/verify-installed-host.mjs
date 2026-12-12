@@ -7,7 +7,7 @@ import {setTimeout as delay} from 'node:timers/promises'
 import {fileURLToPath} from 'node:url'
 
 const phase = process.argv[2]
-assert.ok(['legacy', 'song', 'surface', 'switch', 'gen3', 'reopen'].includes(phase))
+assert.ok(['legacy', 'song', 'soulx', 'surface', 'switch', 'gen3', 'reopen'].includes(phase))
 const app = path.resolve(process.argv[3])
 const archive = path.resolve(process.argv[4])
 const cli = path.resolve(process.argv[5])
@@ -58,6 +58,7 @@ Object.assign(env, {
   TEMP: path.join(work, 'tmp'), TMP: path.join(work, 'tmp'), TMPDIR: path.join(work, 'tmp'),
   FLOW_VERIFY_WORKSPACE: workspace, FLOW_VERIFY_SECRET: secret, NO_PROXY: '127.0.0.1,localhost',
 })
+if (phase === 'soulx') env.FLOW_SCORE_SOULX_CONFIG = path.resolve(process.argv[7])
 
 const child = spawn(runner,
   ['--expose-internals', entry, '--profile', profile, '--patch', patch, '--no-open', '--host', '127.0.0.1', '--port', '0'],
@@ -72,7 +73,8 @@ const exited = new Promise(resolve => {
 async function api(action, args = {}) {
   const response = await fetch(origin + '/api/flow-score-verification', {
     method: 'POST', headers: {origin, cookie, 'x-verification': secret, 'content-type': 'application/json'},
-    body: JSON.stringify({action, ...args}), signal: AbortSignal.timeout(60000),
+    body: JSON.stringify({action, ...args}),
+    signal: AbortSignal.timeout(args.arguments?.operation === 'gen3-render' ? 330000 : 60000),
   })
   const message = await response.text()
   assert.ok(response.ok, redact(message).slice(0, 3000))
@@ -132,7 +134,104 @@ try {
   const fixture = await json(path.join(delivery, 'legacy-fixture.json'))
   const evidence = {host: runner, entry, profile, bundle: manifest.version, package: await artifactReceipt(archive), cli}
 
-  if (phase === 'song') {
+  if (phase === 'soulx') {
+    assert.equal(manifest.version, '0.3.0-local.1')
+    const source = path.resolve(process.argv[6])
+    const source_sha256 = await digest(source)
+    const source_path = path.join(workspace, 'source-song.json')
+    await copyFile(source, source_path)
+    const general = await api('create')
+    checkGeneral(general)
+    assert.equal(general.declaredPreset, 'standard')
+    const id = general.sessionId
+    const project_path = 'song.flow.sqlite'
+    const report = path.join(receipts, 'soulx.json')
+    const runs = []
+    let root, revision_sha256, expected
+    async function invoke(operation, request, save_as) {
+      const value = await flow({operation, request, save_as}, id)
+      assert.equal(value.ok, true, operation + ' ' + JSON.stringify(value.error ?? value.status))
+      if (!save_as) return value.result
+      assert.equal(value.saved_as, path.join(root, save_as))
+      const saved = await json(value.saved_as)
+      assert.equal(saved.ok, true)
+      return saved.result
+    }
+    for (const shared of [true, false]) {
+      const scope = shared ? general : await api('select', {preset})
+      if (!shared) checkProduction(scope, true)
+      assert.equal(scope.sessionId, id)
+      assert.equal((await api('permission', {preset: 'workspace-write'})).sandbox, 'workspace-write')
+      for (const op of ['gen3-compile', 'gen3-render', 'gen3-handoff']) assert.ok(scope.operationNames.includes(op))
+      const prior = process.argv[9]
+      let oldVersion
+      if (prior) {
+        await write(runtimeFile, {flowExecutable: path.resolve(prior)})
+        oldVersion = (await invoke('capabilities')).version
+        await write(runtimeFile, {flowExecutable: cli})
+      }
+      const cap = await flow({operation: 'capabilities'}, id)
+      assert.equal(cap.ok, true)
+      assert.equal(cap.result.singing.status, 'paths_configured')
+      assert.notEqual(oldVersion, cap.result.version)
+      if (shared) {
+        root = cap.task_root
+        const imported = await invoke('gen3-import', {project_path, source_path, source_sha256})
+        assert.equal(imported.counts.notes, 243)
+        revision_sha256 = imported.revision_sha256
+      } else {
+        assert.equal((await call('workspace_files', {action: 'status'}, id)).task_root, root)
+      }
+      const schema = await invoke('schema', {command: 'gen3-compile'}, scope.declaredPreset + '-schema.json')
+      assert.equal(schema.command, 'gen3-compile')
+      assert.ok(!schema.request.required.includes('soulx'))
+      const request = {project_path, revision_sha256, mode: 'score', backend: 'soulx-singer'}
+      const plan = await invoke('gen3-compile', request, scope.declaredPreset + '-compile.json')
+      assert.equal(plan.runtime_status, 'paths_configured')
+      assert.equal(plan.revision_sha256, revision_sha256)
+      assert.equal(plan.summary.note_count, 243)
+      expected ??= {schema, plan}
+      assert.deepEqual(schema, expected.schema)
+      assert.equal(plan.effect_sha256, expected.plan.effect_sha256)
+      runs.push({scope, oldVersion, core: cap.result.version, request, settings: plan.settings, ready: plan.ready,
+        runtime: plan.runtime_status, summary: plan.summary, effect_sha256: plan.effect_sha256})
+    }
+    const result = {...evidence, runs, source_sha256, project: await artifactReceipt(path.join(root, project_path)),
+      llmRequests: 0, render: null}
+    assert.equal(await digest(source), source_sha256)
+    assert.equal(await digest(source_path), source_sha256)
+    await write(report, result)
+    const properties = expected.schema.request.$defs.SoulXOptions.properties
+    assert.equal(properties.grouping.default, 'auto')
+    assert.equal(properties.short_notes.default, 'compact')
+    for (const run of runs) {
+      assert.equal(run.settings.grouping, 'auto')
+      assert.equal(run.settings.short_notes, 'compact')
+      assert.equal(run.summary.compact_note_count, 28)
+      assert.equal(run.summary.error_count, 0)
+      assert.equal(run.ready, true)
+      assert.match(run.effect_sha256, /^[a-f0-9]{64}$/)
+    }
+    if (process.argv[8] === 'render') {
+      const expected_effect_sha256 = expected.plan.effect_sha256
+      const render = await invoke('gen3-render', {...runs[1].request, expected_effect_sha256,
+        output_path: 'dry.wav'}, 'render.json')
+      assert.equal(render.effect_sha256, expected_effect_sha256)
+      assert.equal(render.execution.input_notes.length, 243)
+      assert.deepEqual(render.execution.input_notes.filter(n => n.compact).map(n => n.id), expected.plan.compact_note_ids)
+      assert.ok(render.execution.input_notes.every(n => n.frames === n.matching_frames && n.ordered_phones > 0))
+      assert.equal(render.audio.sha256, await digest(path.join(root, 'dry.wav')))
+      assert.ok(render.audio.rms_linear > 0)
+      const handoff = await invoke('gen3-handoff', {project_path, revision_sha256, receipt_path: 'render.json',
+        ppq: 96, zero_tick: 0}, 'handoff.json')
+      assert.equal(handoff.status, 'assets_verified')
+      assert.equal(handoff.effect_sha256, expected_effect_sha256)
+      assert.equal(handoff.dry.asset.sha256, render.audio.sha256)
+      result.render = {audio: render.audio, device: render.execution.device, handoff}
+      await write(report, result)
+    }
+    console.log('DSH SoulX', process.argv[8], 'passed', id, report)
+  } else if (phase === 'song') {
     assert.equal(manifest.version, '0.3.0-local.1')
     const source = path.resolve(process.argv[6])
     const stage = path.resolve(process.argv[7])

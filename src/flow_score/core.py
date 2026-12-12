@@ -20,6 +20,7 @@ from .gen2 import operations as gen2
 from .gen2.document import SongRevision, revise_document
 from .gen2.plan import RenderPlan, compile_plan
 from .gen3 import operations as gen3
+from .gen3.compiler_soulx import SoulXOptions as Gen3SoulXOptions
 from .lyrics import (
     DictionaryOptions, ModelSize, Quantization, ScoringBackend, analysis_for, bind_line, compare_rhyme, find_rhymes,
     model_download, model_selection, model_status, rank_candidates, search_lyrics, seed_melody, suggest_lyrics,
@@ -297,6 +298,8 @@ def capabilities() -> dict:
             "operations": list(OPERATIONS), "preview_entry_point_group": "flow_score.preview",
             "default_preview_backend": "formant", "dictionary_language": "English with ARPAbet overrides",
             "singing": singing_capabilities(),
+            "gen3_render_modes": {"formant": ["score", "performance"], "soulx-singer": ["score"]},
+            "gen3_soulx_defaults": Gen3SoulXOptions().model_dump(mode="json"),
             "gen2_render_modes": {"formant": ["score", "performance"], "soulx-singer": ["score"]},
             "basalt_scoring": basalt_capabilities(),
             "local_model": {"model_size": model, "quantization": quantization,

@@ -5,9 +5,9 @@ from pydantic import Field, ValidationError, model_validator
 
 from ..gen2.document import _EditConflict
 from ..gen2.plan import Mode, Unbound
-from ..gen2.soulx import SoulXOptions
 from ..score import Id, Sha256
 from . import lyrics, output, query, song
+from .compiler_soulx import SoulXOptions
 from .edit import Alternative, apply, outside
 from .policy import Policy, assess, facts
 from .store import State, project
@@ -180,8 +180,8 @@ def operations(operation):
         "gen3-analyze": operation(song.AnalyzeRequest, song.analyze, "Analyze a local recording to a new immutable observation attachment."),
         "gen3-adopt": operation(song.AdoptRequest, song.adopt, "Adopt chosen acoustic candidates with pinned observation evidence."),
         "gen3-assets": operation(song.Pinned, query.assets, "List referenced audio paths without opening them."),
-        "gen3-compile": operation(output.CompileRequest, output.compile_song, "Preflight every backend input and compare effective controls."),
-        "gen3-render": operation(output.RenderRequest, output.render, "Render a pinned song and record actual backend inputs."),
+        "gen3-compile": operation(output.CompileRequest, output.compile_song, "Preflight backend inputs, short notes and window boundaries. Compare effective controls."),
+        "gen3-render": operation(output.RenderRequest, output.render, "Render a pinned song. For English singing use score mode and soulx-singer. Record actual backend inputs."),
         "gen3-handoff": operation(output.HandoffRequest, output.handoff, "Verify the receipt and dry audio, then calculate expected DAW placement."),
         "gen3-export": operation(song.ExportRequest, song.export, "Save portable JSON or export an explicit legacy projection."),
     }

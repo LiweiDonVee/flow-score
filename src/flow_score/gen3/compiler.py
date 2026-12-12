@@ -6,9 +6,10 @@ from hashlib import blake2b
 
 from ..gen2 import plan as transport
 from ..gen2.document import SongRevision, _hash, document_hash
-from ..gen2.soulx import SoulXOptions, _native_rows
+from ..gen2.soulx import _native_rows
 from ..preview import _GLIDES, _SONORANTS, _VOWELS
 from . import compiler_soulx
+from .compiler_soulx import SoulXOptions
 
 
 def _formant(source, clock, mode, lexical, issues):
@@ -60,7 +61,7 @@ def _soulx(source, clock, lexical):
                 end_sample=pitches[-1].end_sample, unapplied_controls=controls, timing_projection="score_notes")
 
 
-def _render_plan(document, mode, unbound, singer, units):
+def _render_plan(document, mode, unbound, singer, units, compact_notes):
     if not singer:
         return transport.compile_plan(document, mode, unbound)["plan"]
 
@@ -78,10 +79,11 @@ def _render_plan(document, mode, unbound, singer, units):
         if unit.slot_id is not None:
             unit.requested.flow = slots[unit.slot_id].model_copy(deep=True)
     checks = [(n["note_id"], n["midi_pitch"], n["start_frame"], n["end_frame"], n["continuation"],
-               u["backend_input"]["phonemes"], u["line_id"])
+               u["backend_input"]["phonemes"], u["line_id"], n.get("compact", False))
               for u in units for n in u["backend_input"]["notes"]]
     actual = [(r["id"], r["midi_pitch"], r["start_frame"], r["end_frame"], r["continuation"],
-               r["phonemes"], r["phrase"]) for r in _native_rows(plan)]
+               r["phonemes"], r["phrase"], r.get("compact", False))
+              for r in _native_rows(plan, compact_notes=compact_notes)]
     if checks != actual:
         raise ValueError("The Gen 2 render transport changed SoulX-Singer conditioning")
     return plan
@@ -147,7 +149,8 @@ def compile_backend(document: SongRevision, *, mode: str, backend: str, unbound:
             last = unit
     duration = clock.end_samples or (last["end_sample"] if last else 0)
     if singer:
-        result = compiler_soulx.project(units, rate, duration, soulx or SoulXOptions(), issues)
+        soulx = soulx or SoulXOptions()
+        result = compiler_soulx.project(units, rate, duration, soulx, issues)
     else:
         effects = {u["unit_id"]: _hash([rate, u["backend_input"]]) for u in units}
         result = dict(settings={}, runtime_status="builtin", windows=[], suggestions={},
@@ -157,7 +160,7 @@ def compile_backend(document: SongRevision, *, mode: str, backend: str, unbound:
     plan = None
     if not any(i["severity"] == "error" for i in issues):
         try:
-            plan = _render_plan(document, mode, unbound, singer, units)
+            plan = _render_plan(document, mode, unbound, singer, units, soulx.compact_notes if singer else False)
         except ValueError as exc:
             issues.append(dict(severity="error", code="render_transport", message=str(exc)))
     result["summary"].update(unit_count=len(units), skipped_count=len(skipped), duration_samples=duration,

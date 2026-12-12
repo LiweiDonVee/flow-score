@@ -51,7 +51,7 @@ CLI 用 `flow-score gen3-revise --input request.json`。MCP 调 `flow_score_gen3
 - 修订按父版本、完整乐谱和来源计算身份。相同父版本重复应用同一结果只记录一次。拒绝的候选不入库，同一请求的合格候选在一个短事务中写入。每 32 级保存完整检查点，中间保存按轨道和 ID 区分的改动。读取会重算版本哈希。哈希用于一致性检查。
 - `policy.hard` 需全部通过，`preferences` 只报告偏好。缺少依据会标记未知或未指定。`sung_count` 表示每个书面音节需演唱几次。全曲音节总数用 `count` 与 `track: syllables`。检查书面数量、演唱覆盖、顺序和是否重复可以分别选择。
 - `score` 采用音符时值，`performance` 采用 Flow 时值。拍位用相对参考下拍的有理数四分音符，`offset_samples` 可正可负。不同采样率下的落点按时间比较。`require_backend_change` 要求后端的实际输入有变化。`require_renderable` 还检查编译和本机后端配置，GPU 推理、音质和实唱误差仍需要实际渲染验收。
-- 共振峰 WAV 用于定位和对照。SoulX-Singer 走英文标准谱面输入。短音、不可表达的发音和超长连续段落均有明确报告。调整建议不会自动写回。FL 交接回执只证明文件和预期位置，实际 FLP 需独立读回。
+- 共振峰 WAV 用于定位和对照。英文标准谱面可选 `soulx-singer`，Gen 3 在原拍位内容纳短音的完整音素，按休止和歌词行边界切分长段。参见[适用范围和严格模式](gen3-compiler.md#解读短音和窗口限制)。调整建议不会自动写回。FL 交接回执只证明文件和预期位置，实际 FLP 需独立读回。
 - DSH 只允许在本会话授权的输出目录内操作工程。将旧 JSON 或便携快照放在可读取的工作区，令 `gen3-import` 以新相对路径创建工程。不移动旧稿，不会自动迁移会话、外部素材或全局配置。
 
 ## 复现完整工程验收
@@ -65,3 +65,16 @@ python scripts/benchmark_gen3.py --old-bin OLD_ENV/Scripts --song results --scra
 ```
 
 演练以完整工程中第 122 音的两次修订为例，并包含越界对照。CLI 与 MCP 比较结构化结果，独立重建前后乐谱，逐样本比较导唱。FL 验收使用指定 Vocal 通道，核对持久化的 Pattern、Playlist 和混音设置，再验证路径恢复后原工程可逐字节还原。性能脚本交错运行两个环境，记录新 CLI 进程与预热 MCP 的时间、紧凑请求和返回值大小。三者的验收脚本都不启动模型或 FL 图形界面。DSH 的安装与续稿演练见 [隔离测试](../integrations/dsh-flow-score-preset/verification/gen3/README.md)。
+
+### 用同一份原稿验收实唱
+
+从上一步的 `results/verification.json` 取首版修订哈希。`gen3-compile` 和 `gen3-render` 传同一组字段。渲染另加 `output_path` 和预检返回的 `expected_effect_sha256`。选择 `score` 和 `soulx-singer` 后，默认的处理范围、严格模式与回执说明见[后端输入](gen3-compiler.md#解读短音和窗口限制)。拿到 WAV 和完整回执后，可用以下命令复查。
+
+```text
+python scripts/measure_gen3_singing.py --song results/v0.song.json --preflight results/soulx-preflight.json --wav dry.wav --receipt render.json --out measured.json
+python scripts/verify_gen3_soulx_ab.py --cli flstudio.exe --project song.flp --stems STEMS --song results --previous OLD_EXCERPT --candidate dry.wav --receipt render.json --output audition --scratch scratch-ab
+```
+
+首个命令在干声上测量 F0，以严格预检的 `note_too_short` 定义原短音组。测量窗必须完整落入原音符，连续四帧达到置信阈值才计入主要统计。目标音高的进入、离开和连续换音分开计数，无法判别时保留空值。谱面窗内出现邻音拖尾也可能导致较大的音分偏差。基频不能验证字词身份。
+
+第二个命令用于这份特定的 48 秒验收素材。它需要对应 B 版 FLP、带原生导出回执的 B 版分轨目录、旧版 20 音实唱及其来源记录，并校验匹配关系。全曲对照采用原共振峰导唱，旧 SoulX 只在实际有录音的共同区间参与对照。各组混音扣除干声后检查每个 PCM24 采样是否还原同一伴奏。脚本另存并读回 FLP，不驱动正在使用的 FL 实例。

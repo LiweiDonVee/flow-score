@@ -6,6 +6,7 @@ from flow_score.gen2.document import SongRevision, SampleSpan, document_hash
 from flow_score.gen2.plan import plan_hash
 from flow_score.gen2.soulx import SoulXOptions, _native_rows
 from flow_score.gen3.compiler import compile_backend
+from flow_score.gen3.compiler_soulx import SoulXOptions as Gen3Options
 
 
 @pytest.fixture(autouse=True)
@@ -68,7 +69,7 @@ def test_singer_reports_all_blockers_and_never_changes_timing():
     song = _song(((0, 3800), (3800, 8000), (1800000, 1810000)), duration=1900000)
     song.melody[1].midi_pitch = 0
     before = document_hash(song)
-    result = _singer(song)
+    result = _singer(song, soulx=Gen3Options(grouping="continuous", short_notes="strict"))
     assert not result["ready"] and result["plan"] is result["plan_sha256"] is None
     assert [i["note_id"] for i in result["issues"] if i["code"] == "note_too_short"] == ["m0", "m1"]
     assert {"window_too_long", "reserved_pitch"} <= {i["code"] for i in result["issues"]}
@@ -80,7 +81,7 @@ def test_singer_reports_all_blockers_and_never_changes_timing():
 
 def test_integer_frame_suggestion_preserves_unsnapped_boundaries():
     song = _song(((960, 7201), (7201, 12481), (12481, 19001), (19001, 26001)))
-    report = _singer(song)
+    report = _singer(song, soulx=Gen3Options(short_notes="strict"))
     advice = report["suggestions"]["frame_tolerance"]
     assert advice["suggested_max_shift_frames"] == advice["moved_boundary_count"] == 1
     assert advice["minimum_max_error_samples"] == 481
@@ -122,7 +123,7 @@ def test_high_note_and_real_phrase_boundaries_are_backend_specific():
     song = _song(((0, 10000), (1500000, 1510000)), duration=1600000)
     song.melody[1].midi_pitch = 92
     assert not compile_backend(song, mode="score", backend="formant")["ready"]
-    before = _singer(song)
+    before = _singer(song, soulx=Gen3Options(grouping="continuous"))
     assert before["summary"]["overlong_window_count"] == 1
     assert not before["suggestions"]["phrases"]["fits_window_limit"]
     raw = song.model_dump()
@@ -132,9 +133,79 @@ def test_high_note_and_real_phrase_boundaries_are_backend_specific():
         dict(id="line-b", text="stay", words=[second | {"start": 0, "end": 4}]),
     ]
     split = SongRevision.model_validate(raw)
-    continuous = _singer(split)
+    continuous = _singer(split, soulx=Gen3Options(grouping="continuous"))
     phrases = _singer(split, soulx=SoulXOptions(grouping="phrases"))
     assert before["effect_sha256"] == continuous["effect_sha256"] != phrases["effect_sha256"]
     assert continuous["suggestions"]["phrases"]["fits_window_limit"]
     assert phrases["ready"] and phrases["summary"]["window_count"] == 2
     assert _native_rows(phrases["plan"])[1]["midi_pitch"] == 92
+    assert _singer(song)["ready"]
+    assert _singer(split)["effect_sha256"] == phrases["effect_sha256"]
+
+
+def test_compact_keeps_short_notes_on_their_nearest_frame_and_rejects_infeasible_phones():
+    song = _song(((0, 3840), (3840, 8640), (8640, 14400)))
+    original = document_hash(song)
+    adapted = _singer(song)
+    assert adapted["ready"] and adapted["compact_note_ids"] == ["m0", "m1"]
+    assert adapted["summary"]["short_note_count"] == 0
+    assert adapted["summary"]["max_abs_rounding_ms"] == 0
+    assert document_hash(song) == original
+    rows = _native_rows(adapted["plan"], compact_notes=True)
+    assert [(r["start_frame"], r["end_frame"]) for r in rows] == [(0, 4), (4, 9), (9, 15)]
+    with pytest.raises(ValueError, match="too short"):
+        _native_rows(adapted["plan"])
+    strict = _singer(song, soulx=Gen3Options(short_notes="strict"))
+    assert not strict["ready"] and strict["summary"]["short_note_count"] == 2
+    assert strict["effect_sha256"] != adapted["effect_sha256"]
+    assert _singer(_song(((0, 2880),)))["summary"]["short_note_count"] == 1
+    assert _singer(_song(((0, 1500000),), duration=1500000))["summary"]["overlong_window_count"] == 1
+
+
+def test_auto_cuts_prefer_rests_and_never_split_a_tie():
+    from flow_score.singing import _segments
+    notes = [dict(phrase=f"L{i}", start_frame=a, end_frame=b, continuation=False)
+             for i, (a, b) in enumerate([(0, 600), (600, 1000), (1006, 1400), (1400, 2000)])]
+    windows = _segments(notes, 2000, "auto", 30)
+    assert [(w["start_frame"], w["end_frame"]) for w in windows] == [(0, 1003), (1003, 2000)]
+    assert windows[0]["rest_fade_out_frames"] == windows[1]["rest_fade_in_frames"] == 2
+    assert [r for w in windows for r in w["notes"]] == notes
+    notes[2]["start_frame"] = 1000
+    notes[2]["continuation"] = True
+    assert _segments(notes, 2000, "auto", 30)[0]["end_frame"] != 1000
+    for row in notes:
+        row["continuation"] = True
+    with pytest.raises(ValueError, match="window exceeds"):
+        _segments(notes, 2000, "auto", 30)
+
+
+def test_compact_mapping_uses_the_exact_ordered_native_token_span():
+    from flow_score._soulx_worker import _compact_frames
+    phones = {"<BOW>": 4, "en_S": 42, "en_T": 22, "en_EY1": 18, "<SEP>": 8, "<EOW>": 9}
+    tokens = [0] + list(phones.values())
+    note = dict(id="m", phonemes=["S", "T", "EY1"])
+    assert _compact_frames(note, [1, 0, 0, 0, 6], 1, tokens, phones) == [1, 2, 3, 4, 6]
+    assert _compact_frames(note, [1, 0, 0, 6], 1, tokens, phones) == [1, 2, 3, 4]
+    for wrong in ([1, 0, 6], [2, 0, 0, 6], [1, 4, 0, 6], [1, 0, 0, 7]):
+        with pytest.raises(ValueError, match="token layout"):
+            _compact_frames(note, wrong, 1, tokens, phones)
+    tokens[2:4] = tokens[2:4][::-1]
+    with pytest.raises(ValueError, match="token layout"):
+        _compact_frames(note, [1, 0, 0, 6], 1, tokens, phones)
+
+
+def test_cosine_splice_is_confined_to_the_scored_rest():
+    import numpy as np
+    from flow_score._soulx_worker import HOP, _place_window
+
+    audio = np.zeros(20 * HOP, dtype=np.float32)
+    left = dict(start_frame=0, end_frame=10, rest_fade_out_frames=2, notes=[dict(start_frame=0, end_frame=8)])
+    right = dict(start_frame=10, end_frame=20, rest_fade_in_frames=2, notes=[dict(start_frame=12, end_frame=20)])
+    _place_window(audio, np.ones(10*HOP), left)
+    _place_window(audio, -np.ones(10*HOP), right)
+    assert np.all(audio[:8*HOP+1] == 1) and np.all(audio[12*HOP-1:] == -1)
+    assert np.all(audio[10*HOP-1:10*HOP+1] == 0)
+    assert np.max(np.abs(np.diff(audio))) < .002
+    left["notes"][0]["end_frame"] += 1
+    with pytest.raises(ValueError, match="overlap a scored note"):
+        _place_window(audio, np.ones(10*HOP), left)

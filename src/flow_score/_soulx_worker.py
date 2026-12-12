@@ -52,9 +52,32 @@ def load_reference(source, name, processor, ffmpeg):
                        "excerpt_sec": [start, stop], "conditioning_frames": condition["mel2note"].shape[-1]}
 
 
+def _compact_frames(note, indices, first, token_ids, phone_ids):
+    """Reassign marker-only frames in one short English note, never a neighbouring token."""
+    phones = note["phonemes"]
+    name = note["id"]
+    expected = [phone_ids[key] for key in ("<BOW>", *("en_" + p for p in phones), "<SEP>", "<EOW>")]
+    if (len(indices) not in (len(phones) + 1, len(phones) + 2)
+            or sum(p.endswith(("0", "1", "2")) for p in phones) != 1
+            or token_ids[first:first+len(expected)] != expected
+            or indices != [first] + [0] * (len(indices)-2) + [first + len(expected) - 1]):
+        raise ValueError(f"Note {name} does not match the short-note SoulX-Singer token layout")
+    # BOW, one frame per phone in order, then EOW only if there is room.
+    # The full token sequence, including SEP and EOW, still enters the text encoder.
+    return list(range(first, first + 1 + len(phones))) + indices[len(phones)+1:]
+
+
 def check_note_frames(target, segment, phone_ids, preserve_note_frames=False):
     receipts = []
+    # Validate indices on the CPU once per window instead of synchronizing CUDA per note.
+    original = target["mel2note"]
+    target = {k: target[k].cpu() for k in ("mel2note", "note_pitch", "note_type", "phoneme")}
+    token_ids = target["phoneme"][0].tolist()
+    first = 1  # initial PAD
+    cursor = segment["start_frame"]
     for note in segment["notes"]:
+        if note["start_frame"] > cursor:
+            first += 3  # BOW, SP, EOW
         start = note["start_frame"] - segment["start_frame"]
         end = note["end_frame"] - segment["start_frame"]
         mapping = target["mel2note"][0, start:end]
@@ -70,7 +93,11 @@ def check_note_frames(target, segment, phone_ids, preserve_note_frames=False):
             if not frame_count or frame_count != end - start or ((~padding) & ~(matches & typed)).any().item():
                 raise ValueError(f"Note {note['id']} has conflicting SoulX-Singer conditioning frames")
             count = int(padding.sum().item())
-            if count:
+            if note.get("compact"):
+                indices = _compact_frames(note, mapping.tolist(), first, token_ids, phone_ids)
+                mapping.copy_(mapping.new_tensor(indices))
+                row.update(compact=True, marker_frames_saved=len(note["phonemes"]) + 3 - frame_count)
+            elif count:
                 # The upstream processor repeats complete English phone groups. A
                 # remainder inside a note can point at PAD (MIDI 0). Extend that
                 # note's existing vowel, leaving all mapped phones and rests alone.
@@ -84,11 +111,39 @@ def check_note_frames(target, segment, phone_ids, preserve_note_frames=False):
             actual = (target["note_pitch"][0, mapping] == pitch) & (target["note_type"][0, mapping] == expected_type)
             if not actual.all().item():
                 raise ValueError(f"Note {note['id']} could not retain its MIDI pitch on every conditioning frame")
+            phones = [phone_ids["en_" + phone] for phone in note["phonemes"]]
+            indices = mapping[1:1+len(phones)].tolist()
+            if (indices != list(range(first + 1, first + 1 + len(phones)))
+                    or [token_ids[i] for i in indices] != phones):
+                raise ValueError(f"Note {note['id']} lost or reordered a SoulX-Singer phone")
+            row["ordered_phones"] = len(phones)
             row.update(matching_frames=frame_count, matching_frames_before_padding=matched, padding_frames_filled=count)
         elif not frame_count or matched < .8 * frame_count:
             raise ValueError(f"Note {note['id']} lost too many MIDI conditioning frames")
         receipts.append(row)
+        first += len(note["phonemes"]) + 3
+        cursor = note["end_frame"]
+    if preserve_note_frames:
+        original.copy_(target["mel2note"])
     return receipts
+
+
+def _place_window(audio, rendered, segment):
+    """Suppress boundary transients inside written rests without shifting a sample."""
+    import numpy as np
+
+    left = segment["start_frame"] * HOP
+    right = min(segment["end_frame"] * HOP, len(audio))
+    lead = segment.get("rest_fade_in_frames", 0) * HOP
+    tail = segment.get("rest_fade_out_frames", 0) * HOP
+    if ((lead and left + lead > segment["notes"][0]["start_frame"] * HOP)
+            or (tail and right - tail < segment["notes"][-1]["end_frame"] * HOP)):
+        raise ValueError("SoulX-Singer rest fade would overlap a scored note")
+    audio[left:right] = rendered[:right-left]
+    if lead:
+        audio[left:left+lead] *= .5 - .5 * np.cos(np.linspace(0, np.pi, lead))
+    if tail:
+        audio[right-tail:right] *= .5 + .5 * np.cos(np.linspace(0, np.pi, tail))
 
 
 def run(payload):
@@ -136,9 +191,9 @@ def run(payload):
                                    use_fp16=True).view(-1).float().cpu().numpy()
         if len(rendered) != (stop-start)*HOP:
             raise RuntimeError("SoulX-Singer generated an unexpected number of native frames")
-        left, right = start*HOP, min(stop*HOP, len(audio))
-        audio[left:right] = rendered[:right-left]
-        windows.append({"start_frame": start, "end_frame": stop, "native_samples": len(rendered)})
+        _place_window(audio, rendered, segment)
+        windows.append({"start_frame": start, "end_frame": stop, "native_samples": len(rendered),
+                        **{k: segment[k] for k in ("rest_fade_in_frames", "rest_fade_out_frames") if k in segment}})
     sf.write("native.wav", audio, RATE, subtype="FLOAT")
     Path("receipt.json").write_text(json.dumps({
         "torch": torch.__version__, "device": torch.cuda.get_device_name(), "dtype": "float16",

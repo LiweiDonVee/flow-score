@@ -8,9 +8,9 @@ from pydantic import Field
 
 from ..gen2 import operations as g2
 from ..gen2.plan import Mode, Unbound
-from ..gen2.soulx import SoulXOptions
 from ..score import Data, Sha256
 from .compiler import compile_backend
+from .compiler_soulx import SoulXOptions
 from .song import Pinned
 from .store import State, allowed_input, digest, project
 
@@ -106,7 +106,11 @@ def render(project_path: str, revision_sha256: str, output_path: str, expected_e
     compiled = _plan(state, target)
     if expected_effect_sha256 is not None and expected_effect_sha256 != compiled["effect_sha256"]:
         raise ValueError("Backend input differs from expected_effect_sha256")
-    result = g2.render(compiled["plan"], compiled["plan_sha256"], output_path, target.backend, target.soulx)
+    options = target.soulx
+    if target.backend == "soulx-singer" and options is None:
+        options = SoulXOptions()
+        target.soulx = options
+    result = g2.render(compiled["plan"], compiled["plan_sha256"], output_path, target.backend, options)
     result["document_sha256"] = result.pop("revision_sha256")
     result.update(revision_sha256=revision_sha256, target=target.model_dump(mode="json"),
                   effect_sha256=compiled["effect_sha256"], issues=compiled["issues"])

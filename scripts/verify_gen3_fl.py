@@ -18,12 +18,18 @@ def hash_file(path):
 
 
 def run(args):
-    song = args.song.resolve(strict=True)
+    verify_fl_projects(args, args.song / "fl", hash_file(args.project))
+
+
+def verify_fl_projects(args, dest, original, wavs=None):
+    """Swap each (name, WAV, digest) into an independent copy and reverse just that edit."""
     source = args.project.resolve(strict=True)
-    original = hash_file(source)
+    song = args.song.resolve(strict=True)
     report = json.loads((song / "verification.json").read_text(encoding="utf8"))
     check(report["result"] == "passed", "Run CLI/MCP acceptance first")
-    dest = song / "fl"
+    if wavs is None:
+        wavs = [(f"v{i}", song / f"v{i}-guide.wav", version["wav_sha256"])
+                for i, version in enumerate(report["versions"])]
     dest.mkdir(exist_ok=False)
     args.scratch.mkdir(parents=True, exist_ok=False)
 
@@ -57,11 +63,16 @@ def run(args):
     triggers = [(p, n) for p in base["patterns"] for n in p["notes"] if n["channel_index"] == channel["index"]]
     check(len(triggers) == 1, "Expected one vocal trigger")
     pattern, trigger = triggers[0]
-    playlist = fl("playlist", "list", "--project", source, "--arrangement", 0, "--limit", 200)
-    check(playlist["source_sha256"] == original and playlist["selection"]["next_offset"] is None, "Incomplete Playlist")
+    def arrangement(path):
+        result = fl("playlist", "list", "--project", path, "--arrangement", 0, "--limit", 200)
+        check(result["source_sha256"] == hash_file(path) and result["selection"]["next_offset"] is None,
+              "Incomplete or stale Playlist")
+        return result
+
+    playlist = arrangement(source)
     clip, = [c for c in playlist["clips"] if c.get("pattern_number") == pattern["number"]]
     score_clock = json.loads((song / "v0.song.json").read_bytes())["song"]["clock"]
-    check(base["tempo_bpm"] == score_clock["bpm"] and base["ppq"] == 96
+    check(base["source_sha256"] == original and base["tempo_bpm"] == score_clock["bpm"] and base["ppq"] == 96
           and base["metadata"]["numerator"] == score_clock["meter_numerator"]
           and base["metadata"]["denominator"] == score_clock["meter_denominator"]
           and base["metadata"]["song_mode"] and base["metadata"]["current_arrangement"] == 0,
@@ -71,20 +82,21 @@ def run(args):
           "Sampler placement differs from the score")
     evidence = {"source_sha256": original, "cli": fl("--version")["version"],
                 "source_name": source.name, "bpm": base["tempo_bpm"], "ppq": base["ppq"],
+                "meter": [base["metadata"]["numerator"], base["metadata"]["denominator"]],
                 "pattern_count": len(base["patterns"]), "clip_count": len(playlist["clips"]),
                 "trigger": trigger, "clip": clip, "mixer_track": channel["mixer_track"],
                 "scope": "saved FLP only", "native_render": "not_run", "versions": []}
-    for index, version in enumerate(report["versions"]):
-        wav = song / f"v{index}-guide.wav"
-        check(hash_file(wav) == version["wav_sha256"], "Guide has changed")
-        target = dest / f"v{index}.flp"
+    for index, (name, wav, digest) in enumerate(wavs):
+        check(hash_file(wav) == digest, "Guide has changed")
+        target = dest / f"{name}.flp"
         replace(source, wav, target)
         reread = inspect(target)
+        check(arrangement(target)["clips"] == playlist["clips"], "Saved Playlist positions changed")
         expected = deepcopy(base)
         expected["channels"][channel["index"]]["sample_path"] = str(wav)
         for field in ("path", "source_sha256"):
             expected[field] = reread[field]
-        check(expected == reread, "Other saved FLP objects changed")
+        check(expected == reread and hash_file(wav) == digest, "Other saved FLP objects or WAV changed")
         diff = fl("project", "diff", "--before", source, "--after", target)
         check(diff["change_count"] == 1 and diff["changes"][0]["section"] == "channels"
               and diff["changes"][0]["target"] == channel["index"], "Unexpected FL diff")
@@ -92,13 +104,14 @@ def run(args):
         replace(target, path, reverse)
         check(hash_file(reverse) == original, "Restoring only the original sample did not restore FLP bytes")
         evidence["versions"].append({"project": target.name, "sha256": hash_file(target),
-                                     "guide_sha256": version["wav_sha256"], "changes": diff["changes"],
+                                     "guide_sha256": digest, "changes": diff["changes"],
                                      "reverse_sha256": hash_file(reverse), "reverse_byte_identical": True})
     check(hash_file(source) == original and hash_file(path) == report["versions"][0]["wav_sha256"],
           "Source project or original WAV changed")
     evidence["status"] = "verified"
     (dest / "readback.json").write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf8")
     print(f"Verified {len(evidence['versions'])} saved projects and byte-identical reverse edits")
+    return evidence
 
 
 if __name__ == "__main__":

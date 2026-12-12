@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from itertools import groupby
 import io
 import json
 from math import gcd, log2
@@ -177,8 +176,15 @@ def singing_capabilities() -> dict:
     return info | {"status": "paths_configured", "max_window_sec": runtime.max_window_sec}
 
 
-def _require_note_capacity(note_id: str, frames: int, phonemes: list[str]) -> None:
-    if frames < len(phonemes)+3:
+def _minimum_frames(phonemes: list[str], compact: bool) -> int:
+    # Keep a distinct onset marker and at least one frame per phone.
+    if compact and sum(p.endswith(("0", "1", "2")) for p in phonemes) == 1:
+        return len(phonemes) + 1
+    return len(phonemes) + 3
+
+
+def _require_note_capacity(note_id: str, frames: int, phonemes: list[str], *, compact: bool = False) -> None:
+    if frames < _minimum_frames(phonemes, compact):
         raise ValueError(f"Note {note_id} is too short for its pronunciation on SoulX-Singer's 20 ms grid")
 
 
@@ -216,19 +222,75 @@ def _note_rows(score: SingingScore) -> list[dict]:
     return rows
 
 
-def _segments(rows: list[dict], end_frame: int, grouping: str, limit_sec: float) -> list[dict]:
-    groups = [rows] if grouping == "continuous" else [list(group) for _, group in groupby(rows, lambda row: row["phrase"])]
+def _window(rows, i, j, end_frame):
+    """Base window in absolute frame space, with room for the adjacent window."""
+    start = max(0, rows[i]["start_frame"] - 10)
+    stop = min(end_frame, rows[j-1]["end_frame"] + 12)
+    if i:
+        start = max(start, (rows[i-1]["end_frame"] + rows[i]["start_frame"]) // 2)
+    if j < len(rows):
+        stop = min(stop, (rows[j-1]["end_frame"] + rows[j]["start_frame"]) // 2)
+    return start, stop
+
+
+def _auto_cuts(rows, end_frame, limit_sec):
+    """Fewest bounded windows, preferring rests, then lyric boundaries, then balanced loads."""
+    n = len(rows)
+    limit = int(limit_sec * FRAME_RATE)
+    edges = [0] + [i for i in range(1, n) if not rows[i]["continuation"] and (
+        rows[i]["start_frame"] > rows[i-1]["end_frame"] or rows[i]["phrase"] != rows[i-1]["phrase"]
+    )] + [n]
+    costs = {0: (0, 0, 0, 0)}
+    previous = {}
+    for k, j in enumerate(edges[1:], 1):
+        for index in range(k-1, -1, -1):
+            i = edges[index]
+            start, stop = _window(rows, i, j, end_frame)
+            length = stop - start
+            if length > limit:
+                break
+            if i not in costs:
+                continue
+            windows, joined, inline, squared = costs[i]
+            cost = (windows + 1, joined + int(i > 0 and rows[i]["start_frame"] == rows[i-1]["end_frame"]),
+                    inline + int(i > 0 and rows[i]["phrase"] == rows[i-1]["phrase"]), squared + length**2)
+            if j not in costs or cost < costs[j]:
+                costs[j], previous[j] = cost, i
+    if n not in costs:
+        # Return the actual overlong group for the compiler's blocking diagnostic.
+        return edges
+    cuts = [n]
+    while cuts[-1]:
+        cuts.append(previous[cuts[-1]])
+    return cuts[::-1]
+
+
+def _segments(rows: list[dict], end_frame: int, grouping: str, limit_sec: float, *,
+              validate_limit: bool = True) -> list[dict]:
+    if grouping == "auto":
+        cuts = _auto_cuts(rows, end_frame, limit_sec)
+    elif grouping == "phrases":
+        cuts = [0] + [i for i in range(1, len(rows)) if rows[i-1]["phrase"] != rows[i]["phrase"]] + [len(rows)]
+    else:
+        cuts = [0, len(rows)]
     result = []
-    for i, group in enumerate(groups):
-        start = max(0, group[0]["start_frame"]-10)
-        stop = min(end_frame, group[-1]["end_frame"]+12)
-        if i:
-            start = max(start, (groups[i-1][-1]["end_frame"]+group[0]["start_frame"])//2)
-        if i+1 < len(groups):
-            stop = min(stop, (group[-1]["end_frame"]+groups[i+1][0]["start_frame"])//2)
-        if (stop-start)/FRAME_RATE > limit_sec:
+    for i, j in zip(cuts, cuts[1:]):
+        start, stop = _window(rows, i, j, end_frame)
+        if validate_limit and (stop-start)/FRAME_RATE > limit_sec:
             raise ValueError(f"SoulX-Singer window exceeds the host's {limit_sec:g} second limit; choose shorter phrase groups")
-        result.append({"start_frame": start, "end_frame": stop, "notes": group})
+        result.append({"start_frame": start, "end_frame": stop, "notes": rows[i:j]})
+    if grouping == "auto":
+        # Keep each model context intact. Extra SP tokens can delay the next attack.
+        # Only taper in an existing rest, on the two sides of a shared cut.
+        for left, right in zip(result, result[1:]):
+            cut = left["end_frame"]
+            if cut != right["start_frame"]:
+                continue
+            a, b = left["notes"][-1]["end_frame"], right["notes"][0]["start_frame"]
+            if a < cut:
+                left["rest_fade_out_frames"] = min(2, cut-a)
+            if cut < b:
+                right["rest_fade_in_frames"] = min(2, b-cut)
     return result
 
 

@@ -35,7 +35,27 @@ for mode in ("score", "performance"):
 
 ## 解读短音和窗口限制
 
-音符的起点和终点分别舍入到最近帧，正好半帧时取偶数。`start_rounding_ms` 和 `end_rounding_ms` 为舍入后时间减原时间。每个音符至少需要音素个数加 3 帧。查看 `note_too_short` 的 `deficit_frames` 与 `window_too_long` 的 `duration_sec`，两者独立检查。窗口包含模型前后的留白。
+Gen 3 在 `gen3-compile`、`gen3-assess`、`gen3-revise` 和 `gen3-render` 等入口共用这些选项。选择 `"mode": "score"`、`"backend": "soulx-singer"` 即可使用默认的 `auto` 分窗和 `compact` 短音处理。已有 Gen 2 和独立唱谱接口的规则保持原样。
+
+```json
+{
+  "mode": "score",
+  "backend": "soulx-singer",
+  "soulx": {"reference": "en_target", "grouping": "auto", "short_notes": "compact"}
+}
+```
+
+把这些字段放在请求内，与 `project_path` 和 `revision_sha256` 同级。渲染时加新的 `output_path`。在 DSH 中，`save_as` 和 `operation` 同级，保存完整回执供 `gen3-handoff` 读取。
+
+音符起止各自舍入到最近的 20 ms 帧，正好半帧取偶数。`start_rounding_ms` 和 `end_rounding_ms` 为舍入后时间减原时间。原谱和实际观察仍保留在工程里。
+
+* `short_notes="strict"` 要求音素数加 3 帧。原生处理器要放得下一整组音素和分隔符，否则可能只映射首尾标记，中间全是填充。
+* 默认 `compact` 只处理少一帧或两帧、且含一个带重音数字元音的音节。文本编码器仍收到完整序列。展开到声学帧时依次保留起始标记和每个音素，剩一帧时再给结束标记。已足够长的音保持原生分组。没有移动音符、借用邻音、变速或移调。更短的音仍报 `note_too_short`。若实际模型的词表、标记位置或音素次序不符，渲染终止。
+* `grouping="auto"` 优先使用最少的窗口，优先在休止、歌词行边界衔接，不拆同一延音。前后留白计入本机窗口上限。在共用切点两侧只对已有休止区做至多各 40 ms 的余弦淡出、淡入。窗口及处理帧数分别记录在 `windows` 和 `execution.windows`。无法按上述边界容纳的长段仍报 `window_too_long`。显式 `continuous` 保持整段，`phrases` 按行分开，两种模式都不会自动换成另一种分组。
+
+检查 `summary.compact_note_count`、`compact_note_ids` 与 `summary.short_note_count`，分别核对已适配的数量、对应音符和仍被阻塞的数量。`detailed=true` 会返回 `native_required_frames` 和当前规则的 `required_frames`。渲染后 `execution.input_notes` 逐音记录有序音素数、MIDI 匹配帧数与省下的标记帧。它们验证模型输入。实际发声时间和基频要测量 WAV，咬字、自然度和音色仍需试听。
+
+如要复现旧版预检，显式设置 `{"grouping":"continuous","short_notes":"strict"}`。查看 `note_too_short` 的 `deficit_frames` 与 `window_too_long` 的 `duration_sec`，两者独立检查。
 
 `suggestions.frame_tolerance` 固定每行与休止两侧的最近帧，并保持连续音符的共用边界。先求所有音符满足容量所需的最小最大时间偏差，再尽量少移动边界。无法满足时报告 `feasible=false`。建议的 `start_sample` 和 `end_sample` 保留未移动端点原有的采样位置。只对比帧号后把整个音符重新吸附到帧中心，可能与没改的相邻音符重叠。
 

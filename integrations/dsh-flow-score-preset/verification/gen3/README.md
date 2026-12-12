@@ -13,4 +13,12 @@
 - 全曲用例在同一会话从普通预设切换到歌曲制作预设，两次修订逐项对照 CLI 和 MCP，再导入末版的便携快照，另建工程把目标音高改回去，核对前一个工程历史不变。
 - 结果保存在两个新目录各自的 `delivery/receipts` 中。全曲用例会创建素材副本和私有工程，仅在本机保留。不要提交到源码仓库。
 
-测试只覆盖安装、预设切换、真实工具调用和本地工程读写。模型生成、真人听感、桌面端的自由对话和 FL 原生导出需分别验收。
+## 在同一个会话里试唱
+
+`$portable` 取全曲的 `v0.song.json`，`$oldCli` 取旧的 Gen 3 CLI。指定本机已有的 SoulX 配置。默认只检查两个预设的动态版本、输入结构、预检和后端指纹。加 `-RenderSoulX` 后启动一次本机推理，在制作预设保存干声、回执，再用 `gen3-handoff` 验证。用新的输出目录重复测试。
+
+```powershell
+./reproduce.ps1 -OldCli $oldCli -Cli $newCli -NewPreset $newTgz -SourceDocument $portable -SoulXConfig "$HOME\.flow-score\soulx.json" -NewRoot $singingRoot -RenderSoulX
+```
+
+该用例固定为已核对的 243 音工程，预期其中 28 个短音采用紧凑映射。证据写入 `delivery/receipts/soulx.json`，包含本机路径。不要提交到仓库。隔离宿主不验证日常桌面会话的自由对话、发声质量或 FL 原生导出。

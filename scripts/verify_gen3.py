@@ -148,10 +148,18 @@ async def verify(args):
                 and not coverage["order_inversions"], "Incomplete or reordered vocal projection")
         save(args.output / "assessment.json", checked)
         report["coverage"] = coverage
-        singer = await both("compile", {"revision_sha256": root, "mode": "score", "backend": "soulx-singer"})
+        vocal = {"revision_sha256": root, "mode": "score", "backend": "soulx-singer"}
+        singer = await both("compile", vocal | {"soulx": {"grouping": "continuous", "short_notes": "strict"}})
         require(singer["summary"]["short_note_count"] == 28 and not singer["ready"], "Missing short notes")
-        report["soulx_preflight"] = singer["summary"]
+        report["soulx_strict"] = singer["summary"]
         save(args.output / "soulx-preflight.json", singer)
+        adapted = await both("compile", vocal)
+        require(adapted["ready"] and adapted["summary"]["note_count"] == 243
+                and set(adapted["compact_note_ids"]) == {x["note_id"] for x in singer["issues"]
+                                                       if x["code"] == "note_too_short"},
+                "Default SoulX projection did not preserve every short note")
+        report["soulx_preflight"] = adapted["summary"]
+        save(args.output / "soulx-adapted.json", adapted)
         original_pcm = previous_pcm = None
         previous_doc = doc
         for i, pin in enumerate(versions):
