@@ -74,7 +74,9 @@ def test_explicit_backend_rejects_conflicting_controls_and_reports_missing_confi
         assert execute("rank-candidates", baseline | conflict)["error"]["code"] == "invalid_request"
     missing = execute("rank-candidates", baseline)["error"]
     assert missing["code"] == "operation_failed" and "FLOW_SCORE_BASALT_CONFIG" in missing["message"]
-    for operation in ("write", "suggest-lyrics", "search-lyrics", "singing-render"):
+    legacy = execute("schema", {"command": "write"})["result"]["request"]
+    assert "basalt" not in str(legacy["properties"]["scoring_backend"])
+    for operation in ("suggest-lyrics", "search-lyrics", "singing-render"):
         schema = execute("schema", {"command": operation})["result"]["request"]
         assert "scoring_backend" not in schema["properties"]
 

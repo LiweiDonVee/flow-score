@@ -22,7 +22,7 @@ def test_local_rebinding_keeps_all_repeated_instances_and_defers_conflicts(song)
     base = document_hash(song)
     rows = propose(song, ProposalOptions(
         word_ids=["v:w2", "v:w3"], texts=["water", "light", "fire", "record", "deep blue"],
-        rebind_equal_syllables=True,
+        rebind_equal_syllables=True, use_model_for_ranking=False,
     ))
     assert rows[0]["proposal"]["context"] == {"left": "Stay, ", "right": " sky!", "intent": ""}
     assert [row["proposal"]["rebind"] for row in rows] == [
@@ -46,7 +46,7 @@ def test_explicit_scores_track_duplicate_indices_and_context_without_inference(s
     for name in ("_local_inference", "_model_query", "score_basalt"):
         monkeypatch.setattr(lyrics, name, forbidden)
     request = dict(line_id="v", start_word=2, end_word=3, texts=["light", "green", "light"])
-    unscored = propose(song, ProposalOptions(**request))[0]["proposal"]
+    unscored = propose(song, ProposalOptions(**request, use_model_for_ranking=False))[0]["proposal"]
     assert unscored["scores"] == {} and "lm_mean_logprob" in unscored["missing"]
     assert unscored["score_scope"] is None
     request.update(model_scores=[-3, -2, -1], model_input_sha256=unscored["model_input_sha256"])
@@ -65,7 +65,8 @@ def test_explicit_scores_track_duplicate_indices_and_context_without_inference(s
 
 
 def test_meter_does_not_require_rhyme_or_invent_pronunciation(song):
-    opts = ProposalOptions(word_ids=["v:w2"], texts=["water", "green", "fire"], target_syllables=1)
+    opts = ProposalOptions(word_ids=["v:w2"], texts=["water", "green", "fire"], target_syllables=1,
+                           use_model_for_ranking=False)
     items = [row["proposal"] for row in propose(song, opts)]
     assert [p["text"] for p in items] == ["green", "water", "fire"]
     assert all("rhyme" in p["missing"] and p["target"] is None for p in items)

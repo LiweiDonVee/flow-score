@@ -135,7 +135,7 @@ try {
   const evidence = {host: runner, entry, profile, bundle: manifest.version, package: await artifactReceipt(archive), cli}
 
   if (phase === 'soulx') {
-    assert.equal(manifest.version, '0.3.0-local.1')
+    assert.equal(manifest.version, '0.3.0-local.2')
     const source = path.resolve(process.argv[6])
     const source_sha256 = await digest(source)
     const source_path = path.join(workspace, 'source-song.json')
@@ -232,7 +232,7 @@ try {
     }
     console.log('DSH SoulX', process.argv[8], 'passed', id, report)
   } else if (phase === 'song') {
-    assert.equal(manifest.version, '0.3.0-local.1')
+    assert.equal(manifest.version, '0.3.0-local.2')
     const source = path.resolve(process.argv[6])
     const stage = path.resolve(process.argv[7])
     const expected = await json(path.join(stage,'verification.json'))
@@ -360,8 +360,13 @@ try {
     assert.ok(general.operationNames.includes('gen3-revise'))
     assert.deepEqual(production.operationNames,general.operationNames)
     assert.equal(skill.name,'flow-score-production')
+    assert.match(skill.content, /gemma4-e2b-rap/)
+    for (const scope of [general, production]) {
+      assert.deepEqual(scope.rankBackends, scope.proposalBackends)
+      for (const backend of ['auto', 'gemma4-e2b-rap', 'mumble-rhyme']) assert.ok(scope.rankBackends.includes(backend))
+    }
   } else if (phase === 'gen3') {
-    assert.equal(manifest.version, '0.3.0-local.1')
+    assert.equal(manifest.version, '0.3.0-local.2')
     const legacy = await json(path.join(receipts,'legacy.json'))
     const reopened = await api('reopen',{sessionId:legacy.sessionId})
     checkProduction(reopened,true)
@@ -534,7 +539,7 @@ try {
     await write(path.join(root,'bad-import.json'),badSource)
     await denied('sourceAudio','import',{project_path:'bad.flow.sqlite',source_path:'bad-import.json'})
     await expectAbsent(path.join(root,'bad.flow.sqlite'))
-    const proposals = await good('propose',{revision_sha256,mode,options:{word_ids:['line:w1'],source:'supplied',texts:['blue','true'],rebind_equal_syllables:true}})
+    const proposals = await good('propose',{revision_sha256,mode,options:{word_ids:['line:w1'],source:'supplied',texts:['blue','true'],use_model_for_ranking:false,rebind_equal_syllables:true}})
     assert.equal(proposals.candidates.length,2)
     const choices = proposals.candidates.map(({status,revision_sha256})=>({status,revision_sha256}))
     assert.ok(choices.some(c=>c.status==='eligible'),JSON.stringify(choices))

@@ -11,7 +11,7 @@ from typing import Any, Callable, Literal
 from pydantic import Field, ValidationError, model_validator
 from pydantic_core import to_jsonable_python
 
-from . import __version__
+from . import __version__, e2b
 from .analysis import (
     Reference, analyze_prosody, analyze_recording, evaluate, export_prosody, grid_projection, prosody_config, seed_flow,
 )
@@ -22,7 +22,7 @@ from .gen2.plan import RenderPlan, compile_plan
 from .gen3 import operations as gen3
 from .gen3.compiler_soulx import SoulXOptions as Gen3SoulXOptions
 from .lyrics import (
-    DictionaryOptions, ModelSize, Quantization, ScoringBackend, analysis_for, bind_line, compare_rhyme, find_rhymes,
+    DictionaryOptions, LyricBackend, ModelSize, Quantization, ScoringBackend, analysis_for, bind_line, compare_rhyme, find_rhymes,
     model_download, model_selection, model_status, rank_candidates, search_lyrics, seed_melody, suggest_lyrics,
     validate_lyric_anchors,
 )
@@ -146,7 +146,8 @@ class WriteRequest(ScoreRequest, ModelOptions):
     limit: int = Field(default=8, ge=1, le=100)
     rhyme_strength: float | None = Field(default=None, ge=0)
     target_syllables: int | None = Field(default=None, ge=1)
-    use_model_for_ranking: bool = False
+    use_model_for_ranking: bool | None = None
+    scoring_backend: LyricBackend = "auto"
     policy: Policy | None = None
     companion_edits: list[Edit] | None = None
     dictionary_options: DictionaryOptions | None = None
@@ -186,7 +187,7 @@ class RankCandidatesRequest(RhymeContextRequest):
     candidates: list[str] = Field(min_length=1, max_length=32)
     use_model: bool = True
     model_scores: list[float] | None = None
-    scoring_backend: ScoringBackend = "mumble-rhyme"
+    scoring_backend: ScoringBackend = "auto"
 
 
 class SuggestLyricsRequest(RhymeContextRequest):
@@ -301,6 +302,7 @@ def capabilities() -> dict:
             "gen3_render_modes": {"formant": ["score", "performance"], "soulx-singer": ["score"]},
             "gen3_soulx_defaults": Gen3SoulXOptions().model_dump(mode="json"),
             "gen2_render_modes": {"formant": ["score", "performance"], "soulx-singer": ["score"]},
+            "lyrics_scoring": e2b.capabilities(),
             "basalt_scoring": basalt_capabilities(),
             "local_model": {"model_size": model, "quantization": quantization,
                             "rhyme_conditioned_route": "configured_mumble_cli" if executable else "in_process",
@@ -345,7 +347,7 @@ OPERATIONS = {
     "compare-rhyme": Operation(CompareRhymeRequest, compare_rhyme, "Explain rhyme directly between two words or phrases."),
     "find-rhymes": Operation(FindRhymesRequest, find_rhymes, "Search CMUdict with rhyme, frequency, and grouping controls."),
     "search-lyrics": Operation(SearchLyricsRequest, search_lyrics, "Search real token paths with separate raw language and rhyme scores."),
-    "rank-candidates": Operation(RankCandidatesRequest, rank_candidates, "Rank text candidates with native rhyme and optional supplied, Qwen or Basalt scores."),
+    "rank-candidates": Operation(RankCandidatesRequest, rank_candidates, "Rank lyrics with native rhyme and meter. Auto uses the configured English rap scorer. Use model_scores or use_model=false to skip inference."),
     "suggest-lyrics": Operation(SuggestLyricsRequest, suggest_lyrics, "Generate and rank standalone lyric suggestions with their native proposal record."),
     "model-status": Operation(ModelOptions, model_status, "Read the selected Mumble Rhyme runtime and pinned model status."),
     "model-download": Operation(ModelDownloadRequest, model_download, "Resolve or download the pinned snapshot, optionally using cached files only."),

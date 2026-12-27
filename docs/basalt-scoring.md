@@ -1,6 +1,6 @@
 # 本地 Basalt 歌词排序
 
-Flow Score 的 `rank-candidates` 接受 `basalt-gemma4-12b`、`basalt-gemma4-26b` 和 `basalt-qwen4-35b-a3b-nvfp4`。在 `scoring_backend` 中显式选择，Basalt 给调用方已提供的文本逐 token 计分。省略该项时沿用原有 Mumble Rhyme 路径，`model_scores` 和纯语音排序仍可按原请求使用。选用 Basalt 时，请使用 `use_model: true`，省略 `model`、`quantization` 和预先提供的 `model_scores`。
+Flow Score 的 `rank-candidates` 接受 `basalt-gemma4-12b`、`basalt-gemma4-26b` 和 `basalt-qwen4-35b-a3b-nvfp4`。在 `scoring_backend` 中显式选择，Basalt 给调用方已提供的文本逐 token 计分。省略该项时遵循[本机英文说唱评分配置](e2b-scoring.md)，未配置时沿用 Mumble Rhyme。`model_scores` 和纯语音排序仍可按原请求使用。选用 Basalt 时，请使用 `use_model: true`，省略 `model`、`quantization` 和预先提供的 `model_scores`。
 
 ## 配置本地运行时
 

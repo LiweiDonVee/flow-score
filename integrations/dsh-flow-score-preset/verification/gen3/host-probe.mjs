@@ -41,10 +41,13 @@ export function apply(ctx) {
       const root = ctx.tools.get('flow_score')
       const member = ctx.tools.get('flow_score', live)
       const flow = ctx.tools.schemas(live, set).find(item => item.name === 'flow_score')
+      const request = (flow?.parameters ?? flow?.inputSchema)?.properties?.request?.properties
       const operationNames = [...new Set(JSON.stringify(flow ?? {}).match(/gen3-[a-z]+/g) || [])].sort()
       return {sessionId, declaredPreset: ctx.agentPresets.presetForSession(live.session),
         sandbox: ctx.sandboxPolicy.resolve({session: live.session})?.mode,
         tools: ctx.tools.schemas(live, set).map(item => item.name), operationNames,
+        rankBackends: request?.scoring_backend?.enum ?? [],
+        proposalBackends: request?.options?.properties?.scoring_backend?.enum ?? [],
         rootFlowTool: Boolean(root), memberFlowTool: Boolean(member), usesRootTool: Boolean(member && member === root)}
     } finally { set.dispose() }
   }

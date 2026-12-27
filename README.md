@@ -44,6 +44,8 @@ revise 和 write 的候选含改动范围、硬约束结果、软偏好以及相
 
 ## 模型与代码来源
 
+[英文说唱评分](docs/e2b-scoring.md)可以把本机微调的 Gemma 4 E2B 用作候选默认后端。[第三轮续写适配与公开复核摘要](docs/e2b-third-round.md)说明了只给前文的评分分支和本轮性能调整。`capabilities` 的 `lyrics_scoring` 会报告本机选择。独立排序、Gen 3 局部改词与旧稿自备候选共用这一设置。词典查询、搜索、生成和人声合成保留各自的入口。
+
 词典能力可本地使用。需要 Qwen 时配置与 [Mumble Rhyme 模型说明](https://github.com/LiweiDonVee/mumble-rhyme/blob/addeb95e87b46f66241524b62b648169cfcffe1e/docs/installation.md) 相符的可选依赖和缓存。独立安装的 Mumble Rhyme 可以通过 FLOW_SCORE_MUMBLE_EXECUTABLE 提供。模型选择可在请求里指定 model 和 quantization。model-download 的 cache_only 选项可以显式使用已有快照。
 
 `rank-candidates` 可显式选用本地 Basalt Gemma 4 或 Qwen4-35B-A3B NVFP4，为已有候选的文本与右侧上下文计分。押韵和音节权重由 Mumble Rhyme 计算。[Basalt 配置与复测](docs/basalt-scoring.md)

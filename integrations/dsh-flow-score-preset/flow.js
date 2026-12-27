@@ -29,6 +29,10 @@ const operations = [
 ]
 const readFields = ['audio_path', 'beat_path', 'profile_path']
 const basaltRankBackends = ['basalt-gemma4-12b', 'basalt-gemma4-26b', 'basalt-qwen4-35b-a3b-nvfp4']
+const scoringBackend = {
+  type: 'string', enum: ['auto', 'gemma4-e2b-rap', 'mumble-rhyme', ...basaltRankBackends], default: 'auto',
+  description: 'Candidate scoring only. auto follows local settings (English rap: gemma4-e2b-rap). Select mumble-rhyme for legacy model scoring. Basalt is available only on rank-candidates and gen3-propose. Report errors without silently switching backends.',
+}
 const maxInline = 128 * 1024
 
 function gen3Summary(request, result) {
@@ -227,7 +231,7 @@ export function registerFlowTools({config = {}, resolveRuntime, tool, grant, ser
 
   tool({
     name: 'flow_score',
-    description: 'Execute the requested Flow Score operation through this tool. Start new songs with Gen 3. Example: {"operation":"gen3-new","request":{"project_path":"draft.flow.sqlite","id":"draft","lyrics":[{"id":"line","text":"Supplied line"}]}}. Keep project_path and the returned revision_sha256 for edits. Continue an eligible candidate by its revision_sha256. gen3-history lists revisions. gen3-render uses a new output_path and optional save_as for the receipt used by gen3-handoff. For gen2-new, supply request.id (a unique string). Optional request.lyrics is an array whose entries each have string id and text. For example: {"operation":"gen2-new","request":{"id":"draft-1","lyrics":[{"id":"line-1","text":"Supplied line"}]},"save_as":"draft-1.json"}. save_as belongs beside operation and request and names a new file. For another operation, call schema with request.command set to its name when its input is unclear. In shared use, capabilities also reports the protected task root for relative paths. Use save_as for a new response file. Gen 2 keeps lyrics, Flow, melody, take observations and render plans separate. Use score_file to continue a saved document or plan and receipt_file with gen2-handoff to verify a saved Gen 2 render. Legacy Score and singing score operations are also available. rank-candidates supports explicit local Basalt Gemma and Qwen4 scoring. Render dry, sample-aligned WAVs with formant or SoulX-Singer. Model-backed commands use local cached weights only.',
+    description: 'Execute the requested Flow Score operation through this tool. Start new songs with Gen 3. Example: {"operation":"gen3-new","request":{"project_path":"draft.flow.sqlite","id":"draft","lyrics":[{"id":"line","text":"Supplied line"}]}}. Keep project_path and the returned revision_sha256 for edits. Continue an eligible candidate by its revision_sha256. gen3-history lists revisions. gen3-render uses a new output_path and optional save_as for the receipt used by gen3-handoff. For gen2-new, supply request.id (a unique string). Optional request.lyrics is an array whose entries each have string id and text. For example: {"operation":"gen2-new","request":{"id":"draft-1","lyrics":[{"id":"line-1","text":"Supplied line"}]},"save_as":"draft-1.json"}. save_as belongs beside operation and request and names a new file. For another operation, call schema with request.command set to its name when its input is unclear. In shared use, capabilities also reports the protected task root for relative paths. Use save_as for a new response file. Gen 2 keeps lyrics, Flow, melody, take observations and render plans separate. Use score_file to continue a saved document or plan and receipt_file with gen2-handoff to verify a saved Gen 2 render. Legacy Score and singing score operations are also available. With English rap enabled, rank-candidates, gen3-propose (supplied) and legacy write (provided) default to local Gemma 4 E2B LoRA scoring. This scorer never generates text. Render dry, sample-aligned WAVs with formant or SoulX-Singer. Model-backed commands use local cached weights only.',
     parameters: {type: 'object', additionalProperties: false, required: ['operation'], properties: {
       operation: {enum: operations},
       request: {type: 'object', additionalProperties: true,
@@ -235,8 +239,13 @@ export function registerFlowTools({config = {}, resolveRuntime, tool, grant, ser
         properties: {
         project_path: {type: 'string', description: 'Gen 3 project in this task, e.g. draft.flow.sqlite. Use a new path for gen3-new and gen3-import.'},
         revision_sha256: {type: 'string', description: 'Use the exact revision hash from the selected response or eligible candidate.'},
-        scoring_backend: {type: 'string', enum: ['mumble-rhyme', ...basaltRankBackends],
-          description: 'For rank-candidates. Select Basalt explicitly to score supplied candidates. Omit to use Mumble Rhyme.'},
+        scoring_backend: scoringBackend,
+        use_model: {type: 'boolean', description: 'rank-candidates: set false and omit scoring_backend and model_scores for rules alone.'},
+        use_model_for_ranking: {type: 'boolean', description: 'Legacy write with source="provided": omit for local defaults, false for rules only. Set scoring_backend here in request.'},
+        options: {type: 'object', additionalProperties: true, description: 'gen3-propose: select a word range and supply source="supplied" and texts for existing candidates.', properties: {
+          scoring_backend: scoringBackend,
+          use_model_for_ranking: {type: 'boolean', description: 'Omit for local defaults. Set true for model scoring. For rules alone, use false with supplied texts, no backend and no model_scores.'},
+        }},
       }},
       save_as: {type: 'string', description: 'Optional new .json path in this task output tree.'},
       receipt_file: {type: 'string', description: 'For gen2-handoff, open an addressed saved gen2-render response in place of request.render_receipt.'},
@@ -263,7 +272,8 @@ export function registerFlowTools({config = {}, resolveRuntime, tool, grant, ser
         const gen2 = operation.startsWith('gen2-')
         const gen2Field = gen2ScoreFields[operation]
         const singingRender = operation === 'singing-render'
-        const basaltRank = operation === 'rank-candidates' && basaltRankBackends.includes(request.scoring_backend)
+        const modelRank = (operation === 'rank-candidates' && request.use_model !== false && request.model_scores == null) ||
+          (operation === 'write' && request.use_model_for_ranking !== false)
         if (args.score_file) {
           if (gen2 && !gen2Field) throw Error('gen2-new takes a new song request')
           const field = gen2Field ?? (singingRender ? 'singing_score' : 'score')
@@ -350,7 +360,7 @@ export function registerFlowTools({config = {}, resolveRuntime, tool, grant, ser
         }
         const argv = [operation, '--input', '-']
         if (responseFile) argv.push('--output', responseFile)
-        const killTree = singingRender || basaltRank || operation === 'gen3-propose' ||
+        const killTree = singingRender || modelRank || operation === 'gen3-propose' ||
           ((gen2Render || operation === 'gen3-render') && request.backend === 'soulx-singer')
         const result = await runProcess(argv, {cwd, env}, exec.signal,
           {executable, input: JSON.stringify(request), killTree})

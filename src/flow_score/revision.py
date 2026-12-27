@@ -8,7 +8,7 @@ from typing import Annotated, Literal
 from pydantic import Field, ValidationError, model_validator
 
 from .lyrics import (
-    DictionaryOptions, ModelSize, Quantization, WORDS, analysis_for, check, engine_for, get_line,
+    DictionaryOptions, LyricBackend, ModelSize, Quantization, WORDS, analysis_for, check, engine_for, get_line,
     proposals, rhyme_fact,
 )
 from .score import (
@@ -367,10 +367,11 @@ def write(
     score: Score, span: LyricSpan, source: Literal["provided", "dictionary", "qwen"] = "provided",
     texts: list[str] | None = None, target: str | None = None, intent: str = "",
     limit: int = 8, rhyme_strength: float | None = None, target_syllables: int | None = None,
-    use_model_for_ranking: bool = False, policy: Policy | None = None,
+    use_model_for_ranking: bool | None = None, policy: Policy | None = None,
     companion_edits: list[Edit] | None = None,
     dictionary_options: DictionaryOptions | None = None,
     model: ModelSize | None = None, quantization: Quantization | None = None,
+    scoring_backend: LyricBackend = "auto",
 ) -> dict:
     """Get upstream proposals, apply each to a span and assess it with explicit policy."""
     line = get_line(score, span.line_id)
@@ -383,7 +384,7 @@ def write(
         raise ValueError("rhyme_strength requires a rhyme target")
     items, provenance = proposals(score, source, target, texts, line.text[:start], line.text[end:], intent,
                                   limit, rhyme_strength, target_syllables, use_model_for_ranking, dictionary_options,
-                                  model=model, quantization=quantization)
+                                  model=model, quantization=quantization, scoring_backend=scoring_backend)
     alternatives = [Alternative(id=f"candidate-{i + 1}", edits=[
         ReplaceText(op="replace_text", span=span, text=item["text"]), *(companion_edits or []),
     ]) for i, item in enumerate(items)]

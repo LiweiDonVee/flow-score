@@ -31,8 +31,9 @@ class ProposalOptions(Data):
     rhyme_strength: float | None = Field(default=None, ge=0)
     target_syllables: int | None = Field(default=None, ge=1, strict=True)
     dictionary_options: upstream.DictionaryOptions | None = None
-    use_model_for_ranking: bool = Field(default=False, strict=True)
-    scoring_backend: upstream.ScoringBackend = "mumble-rhyme"
+    use_model_for_ranking: bool | None = Field(
+        default=None, strict=True, description="Omit for the configured English rap default on supplied texts. False skips inference.")
+    scoring_backend: upstream.ScoringBackend = "auto"
     model: upstream.ModelSize | None = None
     quantization: upstream.Quantization | None = None
     model_scores: list[float] | None = Field(
@@ -65,10 +66,14 @@ class ProposalOptions(Data):
         if self.model_input_sha256 is not None and self.model_scores is None:
             raise ValueError("model_input_sha256 verifies supplied model_scores")
         selects_model = self.model is not None or self.quantization is not None
-        if self.scoring_backend != "mumble-rhyme":
-            if not self.use_model_for_ranking or selects_model or self.source == "qwen":
-                raise ValueError("Basalt requires explicit ranking of supplied or dictionary texts without Qwen")
-        elif selects_model and not (self.use_model_for_ranking or self.source == "qwen"):
+        if self.scoring_backend not in ("auto", "mumble-rhyme"):
+            if (self.use_model_for_ranking is False or selects_model or self.source == "qwen"
+                    or self.model_scores is not None):
+                raise ValueError("Dedicated scoring needs supplied or dictionary texts without Qwen or caller scores")
+            if self.scoring_backend != upstream.e2b.BACKEND and not self.use_model_for_ranking:
+                raise ValueError("Basalt requires explicit ranking")
+        elif selects_model and not (self.use_model_for_ranking or self.source == "qwen"
+                                    or (self.scoring_backend == "mumble-rhyme" and self.use_model_for_ranking is None)):
             raise ValueError("Select a model only for explicit generation or ranking")
         if self.source == "dictionary" and self.rerank and self.limit > 32:
             raise ValueError("Dictionary reranking supports at most 32 candidates")
@@ -76,7 +81,8 @@ class ProposalOptions(Data):
 
     @property
     def rerank(self) -> bool:
-        return self.use_model_for_ranking or self.rhyme_strength is not None or self.target_syllables is not None
+        return (bool(self.use_model_for_ranking) or self.rhyme_strength is not None or self.target_syllables is not None
+                or (self.scoring_backend != "auto" and self.use_model_for_ranking is None))
 
 
 def _selection(document: SongRevision, options: ProposalOptions) -> tuple[DocumentLine, list[LyricWord]]:
@@ -133,9 +139,10 @@ def _without_target(texts: list[str], options: ProposalOptions, context: dict, p
             scores = [{"lm_mean_logprob": row["mean_logprob"], "lm_sum_logprob": row["sum_logprob"],
                        "scored_tokens": row["scored_tokens"]} for row in raw]
         else:
-            with upstream._IN_PROCESS_LOCK:
-                meta["basalt"] = upstream.score_basalt(options.scoring_backend, texts, **context)
-            scores = [{"lm_mean_logprob": row["joint"]["mean_logp"]} for row in meta["basalt"]["input_scores"]]
+            key, native = upstream.score_alternatives(options.scoring_backend, texts, **context)
+            meta[key] = native
+            scores = [{"lm_mean_logprob": row["joint"]["mean_logp"],
+                       **(upstream._preference(row) if key == "e2b" else {})} for row in native["input_scores"]]
         mode = "local_model"
     else:
         mode = "meter_only" if options.target_syllables is not None else "caller_order"
@@ -144,7 +151,7 @@ def _without_target(texts: list[str], options: ProposalOptions, context: dict, p
     rows = []
     for text, scores_for_text in zip(texts, scores, strict=True):
         row = {"text": text, **scores_for_text}
-        adjusted = row.get("lm_mean_logprob")
+        adjusted = row.get("ranking_score", row.get("lm_mean_logprob"))
         if engine:
             count = upstream.pronounce(LyricLine(id="gap", text=text), engine)["syllable_count"]
             row["gap_syllable_count"] = count
@@ -194,25 +201,28 @@ def _collect(options: ProposalOptions, context: dict, profile: dict | None) -> t
 
 def _ranked_inputs(texts: list[str], result: dict, supplied: list[float] | None):
     rows = result.pop("candidates")
-    native = result.get("basalt", {}).pop("input_scores", [])
-    if len(rows) != len(texts) or ("basalt" in result and len(native) != len(texts)):
+    source = "e2b" if "e2b" in result else "basalt"
+    native = result.get(source, {}).pop("input_scores", [])
+    if len(rows) != len(texts) or (source in result and len(native) != len(texts)):
         raise ValueError("Ranking changed the candidate count")
     means = [s["joint"]["mean_logp"] for s in native] if native else supplied
     # Upstream sorts by adjusted score. Equal spellings can carry different caller log probabilities.
     indices = defaultdict(deque)
     for index, text in enumerate(texts):
-        indices[text, means[index] if means is not None else None].append(index)
+        delta = native[index].get("context_adjustment") if source == "e2b" else None
+        indices[text, means[index] if means is not None else None, delta].append(index)
     for row in rows:
         text = row.pop("text")
-        key = (text, row.get("lm_mean_logprob") if means is not None else None)
+        key = (text, row.get("lm_mean_logprob") if means is not None else None, row.get("context_adjustment"))
         if not indices[key]:
             raise ValueError("Ranking lost the association between a candidate and its input score")
         index = indices[key].popleft()
         if native:
             score = native[index]
             if (score["input_index"], score["text"]) != (index, text):
-                raise ValueError("Basalt returned scores for a different candidate order")
-            row.update(basalt=score, lm_sum_logprob=score["joint"].get("sum_logp"),
+                raise ValueError(f"{source} returned scores for a different candidate order")
+            row[source] = score
+            row.update(lm_sum_logprob=score["joint"].get("sum_logp"),
                        scored_tokens=score["joint"].get("tokens"))
         yield index, text, row
 
@@ -222,7 +232,7 @@ def _missing(row: dict) -> list[str]:
     if row.get("rhyme", {}).get("status") != "scored":
         missing.append("rhyme")
     for part in ("candidate", "right"):
-        if row.get("basalt", {}).get(part, {}).get("mean_logp") is None:
+        if row.get("e2b", row.get("basalt", {})).get(part, {}).get("mean_logp") is None:
             missing.append(f"{part}_mean_logprob")
     if "gap_syllable_count" in row and row["gap_syllable_count"] is None:
         missing.append("gap_syllable_count")
@@ -233,6 +243,17 @@ def propose(document: SongRevision, options: ProposalOptions, *, rhyme_profile: 
     line, words = _selection(document, options)
     start, end = words[0].start, words[-1].end
     context = {"left": line.text[:start], "right": line.text[end:], "intent": options.intent}
+    if options.source == "qwen":
+        backend, enabled = "mumble-rhyme", True
+    elif options.source == "dictionary" and options.use_model_for_ranking is None and options.scoring_backend == "auto":
+        backend, enabled = "mumble-rhyme", False
+    else:
+        backend, enabled = upstream.scoring_choice(
+            options.scoring_backend, options.texts or [options.target], context["left"], context["right"],
+            enabled=options.use_model_for_ranking, model=options.model, quantization=options.quantization,
+            supplied=options.model_scores,
+        )
+    options = options.model_copy(update={"scoring_backend": backend, "use_model_for_ranking": enabled})
     texts, result = _collect(options, context, rhyme_profile)
     model_input = digest({**context, "texts": texts})
     if options.model_input_sha256 is not None and options.model_input_sha256 != model_input:
@@ -245,6 +266,11 @@ def propose(document: SongRevision, options: ProposalOptions, *, rhyme_profile: 
         "options": options.model_dump(mode="json", exclude={"model_input_sha256"}),
         "model": {k: model.get(k) for k in ("model_id", "revision", "tokenizer_revision", "quantization")},
         "model_file": result.get("basalt", {}).get("model_file"),
+        "adapter_sha256": result.get("e2b", {}).get("adapter_sha256"),
+        **({"preference_sha256": result["e2b"]["preference_sha256"]}
+           if "preference_sha256" in result.get("e2b", {}) else {}),
+        **({"continuation_sha256": result["e2b"]["continuation_sha256"]}
+           if "continuation_sha256" in result.get("e2b", {}) else {}),
     })
     inferred = options.use_model_for_ranking or options.source == "qwen"
     scope = "candidate_and_right" if inferred else "caller_defined" if options.model_scores is not None else None

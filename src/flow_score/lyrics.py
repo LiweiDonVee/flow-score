@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+from collections import defaultdict, deque
 from contextlib import contextmanager
 from functools import lru_cache
 from math import log
@@ -22,14 +23,16 @@ from mumble_rhyme.phonetics import VOWELS, RhymeEngine
 from mumble_rhyme.profile import Profile
 from mumble_rhyme.service import LyricService, validate_candidates, validate_preferences
 
-from .basalt import BasaltBackend, score_basalt
+from . import e2b
+from .basalt import BasaltBackend, release_basalt, score_basalt
 from .score import Alignment, Data, FlowSlot, Id, Index, LyricAnchor, LyricLine, Score, canonical_hash, next_score
 
 WORDS = re.compile(r"[^\W_]+(?:['’][^\W_]+)*", re.UNICODE)
 DIPHTHONGS = frozenset({"AY", "AW", "OY", "EY", "OW"})
 ModelSize = Literal["4b", "9b"]
 Quantization = Literal["nf4", "none"]
-ScoringBackend = Literal["mumble-rhyme"] | BasaltBackend
+LyricBackend = Literal["auto", "mumble-rhyme", "gemma4-e2b-rap"]
+ScoringBackend = LyricBackend | BasaltBackend
 _IN_PROCESS_LOCK = RLock()
 _active_model: LocalModel | None = None
 
@@ -53,6 +56,7 @@ def _local_inference(model: ModelSize | None, quantization: Quantization | None)
     """Keep one active local model while allowing independent status and phonetic queries."""
     global _active_model
     with _IN_PROCESS_LOCK:
+        e2b.release_e2b()
         service = get_mumble(model, quantization)
         if _active_model is not None and _active_model is not service.model:
             _active_model.unload()
@@ -106,6 +110,7 @@ def _model_query(operation: Literal["suggest", "rank", "search"], request: dict,
                  model: ModelSize | None, quantization: Quantization | None, *,
                  report_transport: bool = False) -> dict:
     if os.getenv("FLOW_SCORE_MUMBLE_EXECUTABLE"):
+        e2b.release_e2b()
         result = _mumble_cli(operation, model, quantization, request)
         return result | {"model_transport": "local_mumble_rhyme_cli"} if report_transport else result
     with _local_inference(model, quantization) as service:
@@ -134,26 +139,80 @@ def search_lyrics(*, model: ModelSize | None = None, quantization: Quantization 
     return _model_query("search", _with_profile(request), model, quantization)
 
 
+def scoring_choice(backend: ScoringBackend, texts: list[str], left: str, right: str, *,
+                   enabled: bool | None, model=None, quantization=None, supplied=None) -> tuple[str, bool]:
+    """Resolve only inference. Caller scores and explicit off never open model files."""
+    if backend != "auto":
+        if backend != "mumble-rhyme" and (
+            enabled is False or model is not None or quantization is not None or supplied is not None
+        ):
+            raise ValueError("A dedicated scorer needs inference without Qwen model options or supplied scores")
+        return backend, enabled is not False and supplied is None
+    if (enabled is not False and supplied is None and model is None and quantization is None
+            and e2b.default_for(texts, left, right)):
+        return e2b.BACKEND, True
+    return "mumble-rhyme", bool(enabled) and supplied is None
+
+
+def score_alternatives(backend: str, texts: list[str], left: str, right: str, intent: str) -> tuple[str, dict]:
+    """Use one resident external model. The native rhyme and meter pipeline stays authoritative."""
+    global _active_model
+    with _IN_PROCESS_LOCK:
+        if backend == e2b.BACKEND:
+            release_basalt()
+            if _active_model is not None:
+                _active_model.unload()
+                _active_model = None
+            return "e2b", e2b.score_e2b(texts, left, right, intent)
+        e2b.release_e2b()
+        return "basalt", score_basalt(backend, texts, left, right, intent)
+
+
+def _preference(row: dict) -> dict:
+    if "context_adjustment" not in row:
+        return {}
+    delta = row["context_adjustment"]
+    return {"context_adjustment": delta, "ranking_score": row["joint"]["mean_logp"] + delta}
+
+
 def rank_candidates(*, model: ModelSize | None = None, quantization: Quantization | None = None,
                     use_model: bool = True, model_scores: list[float] | None = None,
-                    scoring_backend: ScoringBackend = "mumble-rhyme", **request) -> dict:
+                    scoring_backend: ScoringBackend = "auto", **request) -> dict:
     """Rank standalone text with the original scoring response."""
     request = _with_profile(request) | {"use_model": use_model, "model_scores": model_scores}
+    candidates = request["candidates"]
+    validate_candidates(candidates)
+    scoring_backend, _ = scoring_choice(
+        scoring_backend, candidates, request.get("left", ""), request.get("right", ""), enabled=use_model,
+        model=model, quantization=quantization, supplied=model_scores,
+    )
     if scoring_backend != "mumble-rhyme":
-        if not use_model or model_scores is not None or model is not None or quantization is not None:
-            raise ValueError("Basalt scoring needs use_model and its own selection without Qwen or supplied scores")
-        candidates = request["candidates"]
-        validate_candidates(candidates)
         validate_preferences(request["target"], request.get("strength", 2.0), request.get("target_syllables"))
         service = get_mumble()
         if request.get("profile"):
             service.profile.overlay(request["profile"])
-        with _IN_PROCESS_LOCK:
-            scored = score_basalt(
-                scoring_backend, candidates, request.get("left", ""), request.get("right", ""), request.get("intent", ""),
-            )
-        request["model_scores"] = [row["joint"]["mean_logp"] for row in scored["input_scores"]]
-        return service.rank(**request) | {"scoring_backend": scoring_backend, "basalt": scored}
+        key, scored = score_alternatives(
+            scoring_backend, candidates, request.get("left", ""), request.get("right", ""), request.get("intent", ""),
+        )
+        # Let Mumble apply its original penalties, stable sort and normalized weights.
+        inputs = scored["input_scores"]
+        request["model_scores"] = [row["joint"]["mean_logp"] for row in inputs]
+        if key == "e2b":
+            evidence = defaultdict(deque)
+            for i, row in enumerate(inputs):
+                preference = _preference(row)
+                base = preference.get("ranking_score", row["joint"]["mean_logp"])
+                request["model_scores"][i] = base
+                evidence[row["text"], base].append((row["joint"], preference))
+        result = service.rank(**request) | {"scoring_backend": scoring_backend, key: scored}
+        if key == "e2b":
+            result["scoring_mode"] = "local_model"
+            result["model"] = {k: v for k, v in scored.items() if k != "input_scores"}
+            for item in result["candidates"]:
+                joint, preference = evidence[item["text"], item["lm_mean_logprob"]].popleft()
+                item.update(lm_mean_logprob=joint["mean_logp"], lm_sum_logprob=joint["sum_logp"],
+                            scored_tokens=joint["tokens"], **preference)
+        return result
     if use_model and model_scores is None:
         return _model_query("rank", request, model, quantization)
     return get_mumble().rank(**request)
@@ -358,18 +417,25 @@ def check(score: Score, rhyme_targets: dict[Id, str] | None = None) -> dict:
 def proposals(
     score: Score, source: Literal["provided", "dictionary", "qwen"], target: str | None,
     texts: list[str] | None, left: str, right: str, intent: str, limit: int,
-    rhyme_strength: float | None, target_syllables: int | None, use_model_for_ranking: bool,
+    rhyme_strength: float | None, target_syllables: int | None, use_model_for_ranking: bool | None,
     dictionary_options: DictionaryOptions | None = None,
     model: ModelSize | None = None, quantization: Quantization | None = None,
+    scoring_backend: LyricBackend = "auto",
 ) -> tuple[list[dict], dict]:
     service = get_mumble()
     if target is not None and not target.strip():
         raise ValueError("Omit the rhyme target or provide a nonempty target")
+    if source != "provided" and scoring_backend != "auto":
+        raise ValueError("write only supports scoring_backend for provided texts")
     if source != "provided" and texts is not None:
         raise ValueError("texts is only used with the provided source")
     if source == "provided":
         validate_candidates(texts)
         alternatives = list(dict.fromkeys(texts))
+        scoring_backend, use_model_for_ranking = scoring_choice(
+            scoring_backend, alternatives, left, right, enabled=use_model_for_ranking,
+            model=model, quantization=quantization,
+        )
     elif source == "dictionary":
         if target is None:
             raise ValueError("Dictionary search needs a rhyme target")
@@ -393,7 +459,9 @@ def proposals(
         request = {"candidates": alternatives, "target": target, "left": left, "right": right, "intent": intent,
                    "strength": rhyme_strength or 0, "target_syllables": target_syllables,
                    "use_model": use_model_for_ranking, "profile": score.rhyme_profile or None}
-        if use_model_for_ranking:
+        if scoring_backend == e2b.BACKEND:
+            result = rank_candidates(scoring_backend=scoring_backend, **request)
+        elif use_model_for_ranking:
             result = _model_query("rank", request, model, quantization, report_transport=True)
         else:
             result = service.rank(**request)
@@ -401,7 +469,13 @@ def proposals(
     if not use_model_for_ranking and target_syllables is None:
         return [{"text": text} for text in alternatives], {"scoring_mode": "caller_order"}
     selected_status = None
-    if use_model_for_ranking:
+    extra = {}
+    if scoring_backend == e2b.BACKEND:
+        key, scored = score_alternatives(scoring_backend, alternatives, left, right, intent)
+        extra = {"scoring_backend": scoring_backend, key: scored}
+        selected_status = {k: v for k, v in scored.items() if k != "input_scores"}
+        likelihoods = [{"mean_logprob": row["joint"]["mean_logp"]} for row in scored["input_scores"]]
+    elif use_model_for_ranking:
         with _local_inference(model, quantization) as local_service:
             likelihoods = local_service.model.score(alternatives, left, right, intent)
             selected_status = local_service.model.status()
@@ -409,14 +483,16 @@ def proposals(
         likelihoods = [{"mean_logprob": None} for _ in alternatives]
     engine = engine_for(score) if target_syllables is not None else None
     items = []
-    for text, likelihood in zip(alternatives, likelihoods):
+    for index, (text, likelihood) in enumerate(zip(alternatives, likelihoods)):
         count = pronounce(LyricLine(id="gap", text=text), engine)["syllable_count"] if engine else None
         penalty = (abs(count - target_syllables) * log(engine.profile.syllable_penalty)
                    if count is not None else 0.0)
         mean = likelihood["mean_logprob"]
-        items.append({"text": text, "lm_mean_logprob": mean, "gap_syllable_count": count,
-                      "syllable_log_weight": penalty, "adjusted_score": (mean or 0.0) + penalty})
+        preference = _preference(scored["input_scores"][index]) if scoring_backend == e2b.BACKEND else {}
+        base = preference.get("ranking_score", mean or 0.0)
+        items.append({"text": text, "lm_mean_logprob": mean, "gap_syllable_count": count, **preference,
+                      "syllable_log_weight": penalty, "adjusted_score": base + penalty})
     items.sort(key=lambda item: item["adjusted_score"], reverse=True)
     mode = "model_and_meter" if target_syllables is not None else "local_model_only"
     return items, {"scoring_mode": mode if use_model_for_ranking else "meter_only",
-                   "model": selected_status}
+                   "model": selected_status, **extra}

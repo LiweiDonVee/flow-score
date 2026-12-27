@@ -27,6 +27,29 @@ Gen 3 会把工程保存在当前任务的 `.flow.sqlite` 文件中。同一会�
 
 试听时给 `gen3-render` 新的 `request.output_path`（WAV），在外层设 `save_as`（JSON）。用同一修订调用 `gen3-handoff`，把该 JSON 路径填入 `request.receipt_path`，按工程填写 `ppq`、`zero_tick`。交接前核对 BPM、拍号、下拍和音频起点。要跨工程带走单个版本时可用 `gen3-export` 输出 JSON，在新工程用 `gen3-import` 读取 `source_path`。关联音频需在当前工作区可读。SQLite 只允许当前会话输出树内的独立文件，存在日志旁文件时先关闭占用或恢复数据库。
 
+### 本地英文说唱评分
+
+普通会话和歌曲制作预设共用 `flow_score`，省略 `scoring_backend` 或传 `auto` 会遵循本机配置。启用英文说唱默认评分后，独立排序、Gen 3 的自备候选（`supplied`）和旧稿的自备候选（`provided`）默认使用本机 `gemma4-e2b-rap`（Gemma 4 E2B 英文说唱 LoRA）。只对已有候选评分。通过 `capabilities` 检查运行时，通过 `schema` 查询实际 CLI 支持的参数。安装预设不会安装模型。
+
+```json
+{"operation":"rank-candidates","request":{"left":"I catch the ","right":" before dawn","target":"night","candidates":["flight","light","door"],"strength":1.2,"target_syllables":1}}
+```
+
+在上例工程的 `Still the night calls` 中试换第三个词。把下例中的哈希替换为该工程返回的 `revision_sha256`，由工程提供左右文。
+
+```json
+{"operation":"gen3-propose","request":{"project_path":"song.flow.sqlite","revision_sha256":"<revision_sha256>","options":{"line_id":"line","start_word":2,"end_word":3,"source":"supplied","texts":["light","sky"]}}}
+```
+
+| 用途 | `rank-candidates` 的 `request` | `gen3-propose` 的 `request.options` |
+| --- | --- | --- |
+| 旧版模型评分 | `"scoring_backend":"mumble-rhyme"` | `"use_model_for_ranking":true,"scoring_backend":"mumble-rhyme"` |
+| 只用规则 | `"use_model":false` | `"use_model_for_ranking":false` |
+
+旧稿 `write` 仅在 `source:"provided"` 时使用表中 Gen 3 的开关，参数直接放在 `request` 下。它支持 `auto`、`gemma4-e2b-rap` 和 `mumble-rhyme`。词典、搜索、生成的默认行为保持不变。
+
+只用规则时省略 `scoring_backend` 和 `model_scores`。模型不可用时检查错误和配置，显式选择规则或其他已配置的后端。提案能否继续编辑仍以硬约束检查为准。
+
 ### 继续使用旧稿
 
 已有 Gen 2 和旧 Score 可原样使用，按需通过 `gen3-import` 另建工程。Gen 2 仍使用 JSON 保存和接续。
@@ -37,7 +60,7 @@ Gen 3 会把工程保存在当前任务的 `.flow.sqlite` 文件中。同一会�
 
 按当前创作需要使用 `gen2-analyze` 保存本机录音的观察文件，再用 `gen2-adopt` 采纳选定的候选。用 `gen2-revise` 修改时间线、词、Flow、音符或对齐关系。把前一回合保存的响应填入顶层 `score_file`，有多个修订候选时通过 `candidate` 选择从零开始的下标。用 `gen2-plan` 编译 `score` 或 `performance` 计划，经 `gen2-render` 保存干声与回执，再用 `gen2-handoff` 读取已保存的计划和 `receipt_file`，计算 FL 时间轴位置。为各阶段的 `save_as` 选新文件名，可保留各版及签名散列。旧 Score 可继续使用 `new`、`revise`、`render` 与歌曲制作预设中的 `flow_handoff`。
 
-`flow_score` 的 `rank-candidates` 可通过 `request.scoring_backend` 显式选择本机已配置的 Basalt Gemma 或 Qwen4。省略该字段走原有 Mumble Rhyme 评分。使用 `capabilities` 查看模型文件的配置状态。[配置及请求示例](https://github.com/LiweiDonVee/flow-score/blob/main/docs/basalt-scoring.md)
+`flow_score` 的 `rank-candidates` 可通过 `request.scoring_backend` 显式选择本机已配置的 Basalt Gemma 或 Qwen4。使用 `capabilities` 查看模型文件的配置状态。[配置及请求示例](https://github.com/LiweiDonVee/flow-score/blob/main/docs/basalt-scoring.md)
 
 Flow Score 的演唱工具可直接读纯乐谱。`singing-plan` 从现有 Score 选已对齐的离散旋律音符，也可直接给 `singing-render` 一份整数 tick、MIDI 音高与英文音节的乐谱。介绍和本机 GPU 配置见 [SoulX-Singer](https://github.com/LiweiDonVee/flow-score/blob/main/docs/soulx-singer.md)。选择已配置的参考样例和连唱方式，保存新的干声 WAV 与回执。两种演唱设置由每次调用单独选择。
 

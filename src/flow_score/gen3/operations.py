@@ -176,7 +176,7 @@ def operations(operation):
         "gen3-revise": operation(RevisionRequest, revise, "Branch local edits, enforce scope and constraints, return compact differences."),
         "gen3-assess": operation(AssessRequest, evaluate, "Assess the selected pronunciation and projected musical facts."),
         "gen3-compare": operation(CompareRequest, evaluate, "Compare two pinned song revisions with optional backend effects."),
-        "gen3-propose": operation(ProposeRequest, propose, "Apply lyric proposals as individually assessed song branches."),
+        "gen3-propose": operation(ProposeRequest, propose, "Assess separate song branches. Supplied English rap lyrics use the configured default scorer unless options.use_model_for_ranking is false or model_scores are supplied."),
         "gen3-analyze": operation(song.AnalyzeRequest, song.analyze, "Analyze a local recording to a new immutable observation attachment."),
         "gen3-adopt": operation(song.AdoptRequest, song.adopt, "Adopt chosen acoustic candidates with pinned observation evidence."),
         "gen3-assets": operation(song.Pinned, query.assets, "List referenced audio paths without opening them."),

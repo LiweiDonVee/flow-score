@@ -31,7 +31,7 @@
 ```
 
 - 只有词典查询和 `rhyme_strength` 需要 `target`。无目标时可独立给出 `target_syllables`。词典默认使用原生排序，显式指定音节偏好、韵权重或模型评分后再对返回的词打分，重排最多 32 项。与旧版写词入口一致，重排中的 `rhyme_strength` 默认为零。
-- `use_model_for_ranking: true` 才会请求模型打分已有候选。默认使用 Mumble Rhyme，也可通过 `scoring_backend` 选择[已配置的 Basalt 后端](basalt-scoring.md)。Basalt 只评分，不能与生成选项或 Mumble 的 `model`、`quantization` 混用。
+- 自备候选省略 `use_model_for_ranking` 时遵循[本机英文说唱配置](e2b-scoring.md)。启用后默认由 `gemma4-e2b-rap` 评分，未配置时沿用原来的免推理行为。设为 `false` 并省略后端可关闭推理。指定 `scoring_backend: "mumble-rhyme"` 可切回原模型。要选择[已配置的 Basalt 后端](basalt-scoring.md)，请明确开启 `use_model_for_ranking`。独立评分器不与生成选项或 Qwen 的 `model`、`quantization` 混用。
 - `source: "qwen"` 显式请求 Mumble Rhyme 生成和原生打分，最多 12 项。可传 `intent`、`model`、`quantization`。无押韵目标时，Mumble 的生成和打分使用当前 Python 环境里的本地模型。
 - 复用外部分数时，按 `texts` 原顺序传 `model_scores`，不要开启推理。可将上次返回的 `proposal.model_input_sha256` 一并传入，左右文、意图或有序候选列表发生变化即拒绝复用。没有传入旧指纹时，调用方负责确认分数来源。
 
@@ -39,4 +39,4 @@
 
 `proposal.selection` 记录原文和区间，`context` 记录左右文和意图。每个候选有独立的 `input_sha256`，涵盖选区、评分输入、配置、候选序号和文本。`input_index` 从零开始，指向重排前的候选列表。带韵脚的 Qwen 生成接口只提供已排名的列表，此时索引指向上游返回顺序。
 
-`scores` 保留原始评分，`missing` 列出没有实证的字段。Mumble 的 `lm_mean_logprob` 覆盖候选与右文。Basalt 在 `scores.basalt` 中额外给出 `candidate`、`right`、`joint` 和逐 token 边界。外部分数的范围为 `caller_defined`。有 `rank_weight` 时，它只表示本批候选之间的相对权重。未知读音可能带有上游回退权重，此时 `missing` 仍会列出 `rhyme`。
+`scores` 保留原始评分，`missing` 列出没有实证的字段。Mumble 的 `lm_mean_logprob` 覆盖候选与右文。E2B 在 `scores.e2b`、Basalt 在 `scores.basalt` 中额外给出 `candidate`、`right`、`joint` 和逐 token 边界。外部分数的范围为 `caller_defined`。有 `rank_weight` 时，它只表示本批候选之间的相对权重。未知读音可能带有上游回退权重，此时 `missing` 仍会列出 `rhyme`。

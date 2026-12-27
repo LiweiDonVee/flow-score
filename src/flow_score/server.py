@@ -8,6 +8,7 @@ from typing import Any
 from mcp.server.fastmcp import FastMCP
 
 from .basalt import release_basalt
+from .e2b import release_e2b
 from .core import OPERATIONS, execute
 
 
@@ -49,6 +50,7 @@ def main() -> None:
     try:
         create_server().run(transport="stdio")
     finally:
+        release_e2b()
         release_basalt()
 
 

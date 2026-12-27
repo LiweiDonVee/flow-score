@@ -94,7 +94,8 @@ def test_phonetic_provenance_and_local_constraints(tmp_path):
     assert after["facts"]["coverage"]["projected_occurrences"] == 2
     assert edit(song, base, choice, scope=["a0"])["status"] == "rejected"
     custom = invoke(song, "propose", revision_sha256=base, scope=["a0"],
-                    options={"word_ids": ["l:w1"], "texts": ["blue", "easy"], "rebind_equal_syllables": True})
+                    options={"word_ids": ["l:w1"], "texts": ["blue", "easy"],
+                             "rebind_equal_syllables": True, "use_model_for_ranking": False})
     assert [c["status"] for c in custom["candidates"]] == ["eligible", "rejected"]
     good = custom["candidates"][0]
     assert good["proposal"]["candidate_sha256"] == good["revision_sha256"]
