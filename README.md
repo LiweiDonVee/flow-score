@@ -50,7 +50,7 @@ revise 和 write 的候选含改动范围、硬约束结果、软偏好以及相
 
 `rank-candidates` 可显式选用本地 Basalt Gemma 4 或 Qwen4-35B-A3B NVFP4，为已有候选的文本与右侧上下文计分。押韵和音节权重由 Mumble Rhyme 计算。[Basalt 配置与复测](docs/basalt-scoring.md)
 
-仓库提供源代码、测试与本地验证脚本。
+仓库提供源代码、测试与本地验证脚本。[Gen 3 发布范围与模型资产说明](docs/release-0.3.0-gen3.md)说明了 GitHub Release 的内容和为什么不随包分发本轮适配器。
 
 ## 开源许可
 

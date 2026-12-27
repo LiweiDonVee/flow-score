@@ -12,6 +12,12 @@ The repository includes the extractor runtime under third_party. Copies or subst
 
 Optional score singing invokes the separately installed upstream model via a local worker. Source and model weights retain the upstream Apache-2.0 terms. The pinned runtime and its upstream English reference examples are acquired separately. [Source and license](https://github.com/Soul-AILab/SoulX-Singer/tree/81aeb3ae772c70093c3de74dc23c92d983801ae4) · [Model card](https://huggingface.co/Soul-AILab/SoulX-Singer)
 
+## Gemma 4 E2B and the local lyric adapter
+
+The optional English-rap scorer uses the separately acquired `google/gemma-4-E2B` base model. Google and the Hugging Face model card publish that base under Apache-2.0. [Gemma model card](https://huggingface.co/google/gemma-4-E2B) · [Apache-2.0 terms](https://gemma.ai/resources/apache-2/)
+
+The repository does not redistribute the base checkpoint or the local rap, preference, and continuation adapters. The adapters were trained for this project with lyric-derived training material whose individual redistribution permissions were not established. The adapters therefore remain local deployment artifacts. A release of this repository provides the scorer contract and integrity checks only. Users who have the necessary rights may configure their own local weights and adapter files.
+
 ## DSH preset
 
 See the bundle's [third-party notices](integrations/dsh-flow-score-preset/THIRD_PARTY_NOTICES.md) for the protected workspace and FL Studio skill derived from the MIT-declared reference preset.
