@@ -16,7 +16,7 @@ Optional score singing invokes the separately installed upstream model via a loc
 
 The optional English-rap scorer uses the separately acquired `google/gemma-4-E2B` base model. Google and the Hugging Face model card publish that base under Apache-2.0. [Gemma model card](https://huggingface.co/google/gemma-4-E2B) · [Apache-2.0 terms](https://gemma.ai/resources/apache-2/)
 
-The repository does not redistribute the base checkpoint or the local rap, preference, and continuation adapters. The adapters were trained for this project with lyric-derived training material whose individual redistribution permissions were not established. The adapters therefore remain local deployment artifacts. A release of this repository provides the scorer contract and integrity checks only. Users who have the necessary rights may configure their own local weights and adapter files.
+The Git repository does not contain the base checkpoint or adapter binaries. The `v0.3.0` GitHub Release includes a separate archive with the rap, preference, and continuation adapters, plus an integrity manifest. It contains no lyric corpus, prompts, blind-test questions, audio or base checkpoint. The adapters were trained with lyric-derived material. Publishing the model artifacts does not publish or grant rights to that material. Users remain responsible for their own use of the adapters and for obtaining the base model under its upstream terms.
 
 ## DSH preset
 

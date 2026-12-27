@@ -4,9 +4,9 @@
 
 ## 模型资产范围
 
-GitHub Release 只附带源码归档，不附带模型权重、LoRA 适配器、本机配置、音频或盲测原始语料。
+GitHub Release 附带源码归档和一个单独的 E2B 适配器压缩包。压缩包只含三份 Flow Score 适配器、校验清单和资产说明，不含 Gemma 基座、本机配置、音频或盲测原始语料。
 
-Gemma 4 E2B 基座可以从 [Google 的 Gemma 4 E2B 模型卡](https://huggingface.co/google/gemma-4-E2B)按其 [Apache-2.0 条款](https://gemma.ai/resources/apache-2/)获取。Flow Score 的 rap、preference 和 continuation 适配器没有随发布物提供。它们在本项目中用于候选评分，训练材料包含歌词衍生内容，项目没有为每首材料建立公开再分发授权清单。把小体积误认为可以自由分发会给使用者带来错误的权利预期，因此本版本保留本机配置方式，不上传这些适配器。
+Gemma 4 E2B 基座可以从 [Google 的 Gemma 4 E2B 模型卡](https://huggingface.co/google/gemma-4-E2B)按其 [Apache-2.0 条款](https://gemma.ai/resources/apache-2/)获取。Release 中的适配器是本项目的模型资产，包含 rap、preference 和 continuation 三个文件以及 SHA-256 清单。它们在本项目中用于候选评分，训练材料包含歌词衍生内容，发布物不包含这些材料，也不授予它们的权利。用户仍需自行确认其使用场景、基座条款和训练材料相关义务。
 
 这并不否定适配器的工程价值。独立 CPU/GPU 复测中，第三轮在固定候选排序任务上相对第二轮提高约 3.7–3.9 个百分点，接口也保留了禁用或切回 Mumble Rhyme 的路径。它仍是评分器，不能生成歌词，复测也不足以代表所有作者、语言、曲风或商业听感。
 
